@@ -159,8 +159,12 @@ class SystemAsyncService
                 ];
 
             case 'webhook':
-                $rows = DB::table('webhook_queue')->where('id', $id)->update([
+                //POCOR-9929: only FAILED rows can be retried; never re-queue SENT or in-flight rows
+                $rows = DB::table('webhook_queue')->where('id', $id)
+                    ->where('status', self::WEBHOOK_STATUS_FAILED)
+                    ->update([
                     'status'        => 0,
+                    'retry_count'   => 0, //POCOR-9929: otherwise an exhausted row stays excluded by the processor
                     'last_error'    => null,
                     'next_retry_at' => null,
                 ]);
