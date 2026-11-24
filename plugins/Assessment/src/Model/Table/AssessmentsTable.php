@@ -456,8 +456,11 @@ class AssessmentsTable extends ControllerActionTable {
         if ($action == 'view') {
             $attr['visible'] = false;
         } else if ($action == 'add' || $action == 'edit') {
-            $AcademicPeriod = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
-            $academicPeriodId = !is_null($request->getData($this->aliasField('academic_period_id'))) ? $request->getData($this->aliasField('academic_period_id')) : $AcademicPeriod->getCurrent();
+            // POCOR-9944: default must match the Academic Period dropdown (a year, not a term)
+            $academicPeriodId = $request->getData($this->aliasField('academic_period_id'));
+            if (is_null($academicPeriodId)) {
+                $academicPeriodId = $this->getAcademicPeriodOptions($request->getQuery('period'))['selectedPeriod'];
+            }
 
             $EducationProgrammes = TableRegistry::getTableLocator()->get('Education.EducationProgrammes');
 
