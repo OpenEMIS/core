@@ -17,6 +17,8 @@ function InstitutionCommentsController($scope, $anchorScroll, $filter, $q, Utils
     vm.filteredTabs = []; // Store filtered tabs for display
 
     vm.pageSizeDropdown = null;
+    vm.assessmentPeriodColumns = []; // POCOR-9903
+    vm.assessmentPeriodColumnsPromise = null; // POCOR-9903
 
     // Functions
     vm.initGrid = initGrid;
@@ -32,6 +34,12 @@ function InstitutionCommentsController($scope, $anchorScroll, $filter, $q, Utils
     angular.element(document).ready(function() {
         InstitutionsCommentsSvc.init(angular.baseUrl);
         UtilsSvc.isAppendLoader(true);
+        // POCOR-9903: subject x assessment period mark columns; never rejects
+        vm.assessmentPeriodColumnsPromise = InstitutionsCommentsSvc.getAssessmentPeriodColumns($scope.reportCardId)
+            .then(function(columns) {
+                vm.assessmentPeriodColumns = columns;
+                return columns;
+            });
         InstitutionsCommentsSvc.getCommentCodeOptions()// getCommentCodeOptions POCOR-9031 moved to the start
             .then(function(response)
             {
@@ -317,9 +325,9 @@ function InstitutionCommentsController($scope, $anchorScroll, $filter, $q, Utils
             },
             columnDefs: [],
             rowData: [],
-            headerHeight: 38,
+            headerHeight: 50, // POCOR-9903: room for two-line subject/period mark headers
             rowHeight: 60,
-            enableColResize: false,
+            enableColResize: true, // POCOR-9903: users can drag column widths (many mark columns)
             enableSorting: false,
             unSortIcon: true,
             enableFilter: false,
@@ -439,7 +447,11 @@ function InstitutionCommentsController($scope, $anchorScroll, $filter, $q, Utils
     function onChangeColumnDefs(action, tab) {
         var deferred = $q.defer();
 
-        InstitutionsCommentsSvc.getColumnDefs(action, tab, vm.currentUserName, vm.comments, vm.commentCodeOptions, CommentTextEditor)
+        // POCOR-9903: wait for the mark columns so they are part of every tab's column set
+        $q.when(vm.assessmentPeriodColumnsPromise)
+        .then(function() {
+            return InstitutionsCommentsSvc.getColumnDefs(action, tab, vm.currentUserName, vm.comments, vm.commentCodeOptions, CommentTextEditor, vm.assessmentPeriodColumns);
+        })
         .then(function(cols)
         {
             if (vm.gridOptions != null) {

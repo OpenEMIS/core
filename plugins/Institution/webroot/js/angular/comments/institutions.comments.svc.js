@@ -45,7 +45,8 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
         getAllSubjectTeacherViewPermissions : getAllSubjectTeacherViewPermissions,//POCOR-6734
         getAllCommentTeacherViewPermissions : getAllCommentTeacherViewPermissions,//POCOR-6800
         getAllCommentTeacherEditPermissions : getAllCommentTeacherEditPermissions,//POCOR-6800
-        getCurrentUserRole: getCurrentUserRole
+        getCurrentUserRole: getCurrentUserRole,
+        getAssessmentPeriodColumns: getAssessmentPeriodColumns // POCOR-9903
     };
 
     return service;
@@ -1204,6 +1205,39 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
             });
     };
 
+    // POCOR-9903: subject x assessment period pairs of the report card, one mark column each.
+    // Always resolves (to [] on failure) so the comments grid still loads without the columns.
+    function getAssessmentPeriodColumns(reportCardId) {
+        var deferred = $q.defer();
+        ReportCardSubjectsTable
+            .select()
+            .find('assessmentPeriodColumns', {
+                report_card_id: reportCardId
+            })
+            .ajax({
+                defer: true
+            })
+            .then(function(response) {
+                var columns = [];
+                var records = (angular.isObject(response) && angular.isArray(response.data)) ? response.data : [];
+                if (records.length > 0) {
+                    angular.forEach(records, function(column) {
+                        columns.push({
+                            key: column.education_subject_id + '_' + column.assessment_period_id,
+                            education_subject_id: column.education_subject_id,
+                            subject_name: column.subject_name,
+                            assessment_period_name: column.assessment_period_name
+                        });
+                    });
+                }
+                deferred.resolve(columns);
+            }, function(error) {
+                console.error(error);
+                deferred.resolve([]);
+            });
+        return deferred.promise;
+    };
+
     function getCommentCodeOptions() {
         return ReportCardCommentCodesTable
             .select()
@@ -1285,7 +1319,7 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
     };
     //POCOR-8567[END]
 
-    function getColumnDefs(action, tab, currentUserName, _comments, commentCodeOptions, _commentTextEditor) {
+    function getColumnDefs(action, tab, currentUserName, _comments, commentCodeOptions, _commentTextEditor, assessmentPeriodColumns) {
         var deferred = $q.defer();
 
         var menuTabs = ["filterMenuTab"];
@@ -1348,6 +1382,40 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
         var isSubjectTab = (tab.type == roles.TEACHER) ? true : false;
 
         var extra = {};
+
+        // POCOR-9903: mark of each subject for each assessment period (read-only).
+        // Principal / Homeroom Teacher tabs: every report card subject; Subject tab: that subject only.
+        angular.forEach(assessmentPeriodColumns || [], function(column) {
+            if (isSubjectTab && column.education_subject_id != tab.education_subject_id) {
+                return;
+            }
+            var markKey = column.key;
+            columnDefs.push({
+                // Subject tab: period name only (the tab names the subject), as in the updated mockup
+                headerName: isSubjectTab ? column.assessment_period_name : column.subject_name + ' ' + column.assessment_period_name,
+                headerTooltip: column.subject_name + ' ' + column.assessment_period_name,
+                field: 'assessment_period_mark_' + markKey,
+                menuTabs: menuTabs,
+                suppressMenu: true,
+                // already formatted by the server as on the Assessments page:
+                // marks "58.00", grades "A - Excellent", durations "3 : 20"
+                valueGetter: function(params) {
+                    var result = '';
+                    if (angular.isDefined(params.data) && angular.isObject(params.data.assessment_period_marks)) {
+                        var value = params.data.assessment_period_marks[markKey];
+                        if (value !== null && angular.isDefined(value)) {
+                            result = String(value);
+                        }
+                    }
+                    return result;
+                },
+                headerClass: 'assessment-period-mark-header',
+                cellStyle: {
+                    lineHeight: '45px'
+                },
+                minWidth: 130
+            });
+        });
 
         if (isSubjectTab) {
             var columnDef = {
@@ -1629,7 +1697,8 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
                                 comment_code: '',
                                 modified_by: '',
                                 total_mark: '',
-                                average_mark: ''
+                                average_mark: '',
+                                assessment_period_marks: angular.isObject(reportCardStudent.assessment_period_marks) ? reportCardStudent.assessment_period_marks : {} // POCOR-9903
                             };
 
                             if (reportCardStudent.total_mark != null) {
