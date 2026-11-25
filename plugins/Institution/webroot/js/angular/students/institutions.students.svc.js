@@ -938,12 +938,13 @@ function InstitutionsStudentsSvc($http, $q, $window, KdOrmSvc, KdDataSvc) {
             'M': () => ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][date.getMonth()],
             'F': () => ['January','February','March','April','May','June','July','August','September','October','November','December'][date.getMonth()],
             'y': () => date.getFullYear().toString().slice(-2),
-            'Y': () => date.getFullYear().toString()
+            'Y': () => date.getFullYear().toString(),
+            'S': () => '' //POCOR-9947: no ordinal suffix - the server reads the plain day number
         };
 
         return getConfigItemValue('date_format').then(function(format) {
-            if (!format) format = 'd-m-Y';
-            const formatted = format.replace(/d|j|m|n|M|F|y|Y/g, token => {
+            if (!format) format = 'Y-m-d'; //POCOR-9947: same default as the server (SystemDate::DEFAULT_FORMAT)
+            const formatted = format.replace(/d|j|m|n|M|F|y|Y|S/g, token => {
                 return formatTokens[token] ? formatTokens[token]() : token;
             });
             return formatted;
