@@ -355,14 +355,6 @@ class SecurityGroupUsersTable extends AppTable {
                         // End
 
                         $assigneeOptions = $schoolBasedAssigneeOptions + $regionBasedAssigneeOptions;
-
-                        Log::write('debug', '@POCOR9940 getAssigneeList: institutionId=' . $institutionId
-                            . ' securityGroupId=' . $securityGroupId
-                            . ' areaId=' . ($areaObj->id ?? 'null')
-                            . ' areaLft=' . ($areaObj->lft ?? 'null')
-                            . ' schoolBased(institution-level)=' . json_encode($schoolBasedAssigneeOptions)
-                            . ' regionBased(area-level)=' . json_encode($regionBasedAssigneeOptions)
-                            . ' merged=' . json_encode($assigneeOptions));
                     }
                 } else {
                     $where = [$SecurityGroupUsers->aliasField('security_role_id IN ') => $stepRoles];

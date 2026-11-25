@@ -2169,23 +2169,24 @@ class WorkflowBehavior extends Behavior
                             // entity-specific tables (eg InstitutionStaffTransfersTable,
                             // switching between previous_institution_id/new_institution_id
                             // depending on whose turn it is to act) resolve the correct
-                            // institution. Falls back to a plain institution_id field for
-                            // entities that don't need this. Passed through so the assignee
-                            // AJAX call (ajaxGetAssignees) doesn't have to guess it from the
-                            // Referer header or stale session state, which was the root cause
-                            // of the wrong-institution bug.
+                            // institution. The event handlers key off $entity->status_id, which
+                            // must be the step the record is moving INTO (next_workflow_step_id),
+                            // not the step it's currently on - the assignee being picked belongs
+                            // to whoever owns the next step, same as autoAssignAssignee() sees
+                            // once the transition has already happened. A clone carries that
+                            // without mutating the entity used for the rest of this button.
+                            // Falls back to a plain institution_id field for entities that don't
+                            // need this. Passed through so the assignee AJAX call
+                            // (ajaxGetAssignees) doesn't have to guess it from the Referer header
+                            // or stale session state, which was the root cause of the
+                            // wrong-institution bug.
+                            $nextStepEntity = clone $entity;
+                            $nextStepEntity->status_id = $actionObj->next_workflow_step_id;
                             $customAssigneeParams = ['institution_id' => $entity->institution_id ?? null];
-                            $customParamsEvent = $model->dispatchEvent('Workflow.onSetCustomAssigneeParams', [$entity, $customAssigneeParams], $this);
+                            $customParamsEvent = $model->dispatchEvent('Workflow.onSetCustomAssigneeParams', [$nextStepEntity, $customAssigneeParams], $this);
                             if ($customParamsEvent->getResult()) {
                                 $customAssigneeParams = $customParamsEvent->getResult();
                             }
-
-                            Log::write('debug', '@POCOR9940 setToolbarButtons: model=' . get_class($model)
-                                . ' record_id=' . ($entity->id ?? 'null')
-                                . ' status_id=' . ($entity->status_id ?? 'null')
-                                . ' action_id=' . ($actionObj->id ?? 'null')
-                                . ' action_name=' . ($actionObj->name ?? 'null')
-                                . ' resolved_institution_id=' . ($customAssigneeParams['institution_id'] ?? 'null'));
 
                             $button = [
                                 'id' => $actionObj->id,

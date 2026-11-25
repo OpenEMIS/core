@@ -236,10 +236,6 @@ class WorkflowsController extends AppController
         $institutionID = $this->request->getQuery('institution_id');
         $recordID = $this->request->getQuery('record_id');
 
-        Log::write('debug', '@POCOR9940 ajaxGetAssignees: referer=' . $url
-            . ' query_institution_id=' . ($institutionID ?? 'null')
-            . ' query_record_id=' . ($recordID ?? 'null'));
-
         if (empty($institutionID)) {
             /*
             - missing institution_id is profile->staff->carrer
@@ -251,8 +247,6 @@ class WorkflowsController extends AppController
                 $institutionID = $this->getInstitutionIDFromUrl($url);
             }
             //End POCOR-6619
-
-            Log::write('debug', '@POCOR9940 ajaxGetAssignees: query_institution_id was empty, fell back to referer/session guessing, resolved_institution_id=' . ($institutionID ?? 'null'));
         }
 
         $isSchoolBased = $this->request->getQuery('is_school_based');
@@ -293,8 +287,8 @@ class WorkflowsController extends AppController
 
             $assigneeOptions = $SecurityGroupUsers->getAssigneeList($params);
 
-    //            Log::write('debug', 'Assignee:');
-    //            Log::write('debug', print_r($assigneeOptions, true));
+//            Log::write('debug', 'Assignee:');
+//            Log::write('debug', print_r($assigneeOptions, true));
 
             $defaultKey = empty($assigneeOptions) ? __('No options') : '-- ' . __('Select') . ' --';
             $options = $assigneeOptions;
@@ -346,12 +340,6 @@ class WorkflowsController extends AppController
                     ? TableRegistry::getTableLocator()->get($tableName)->getReceivingInstList($id)
                     : null;
 
-                Log::write('debug', '@POCOR9940 ajaxGetAssignees(auto_assign): transferType=' . ($transferType ?? 'null')
-                    . ' id_used_for_lookup=' . ($id ?? 'null')
-                    . ' session_primaryKey_id=' . ($primaryKey['id'] ?? 'null')
-                    . ' receivingInsttutionId(legacy,always-new)=' . ($receivingInsttutionId ?? 'null')
-                    . ' institutionID(button,step-aware)=' . ($institutionID ?? 'null'));
-
                 $params = [
                     'is_school_based' => $isSchoolBased,
                     'workflow_step_id' => $nextStepId,
@@ -359,15 +347,16 @@ class WorkflowsController extends AppController
                 ];
 
                 if ($isSchoolBased) {
-                    // POCOR-9940: $institutionID now comes from the button's own
+                    // POCOR-9940: $institutionID comes from the button's own
                     // onSetCustomAssigneeParams resolution (see WorkflowBehavior::setToolbarButtons()),
-                    // which picks previous_institution_id vs new_institution_id based on the CURRENT
+                    // which picks previous_institution_id vs new_institution_id based on the NEXT
                     // step's institution_owner - correct regardless of whether it's the sending or
-                    // receiving institution's turn to act. $receivingInsttutionId, by contrast, comes
-                    // from getReceivingInstList(), which always returns new_institution_id no matter
-                    // the step - wrong whenever the outgoing/sending institution is the one that
-                    // should act. So the reliable, step-aware value must win; the old lookup is kept
-                    // only as a last-resort fallback for requests that don't carry institution_id at all.
+                    // receiving institution's turn to act next. $receivingInsttutionId, by contrast,
+                    // comes from getReceivingInstList(), which always returns new_institution_id no
+                    // matter the step - wrong whenever the outgoing/sending institution is the one
+                    // that should act next. So the reliable, step-aware value must win; the old
+                    // lookup is kept only as a last-resort fallback for requests that don't carry
+                    // institution_id at all.
                     if (!empty($institutionID)) {
                         $params['institution_id'] = $institutionID;
                     } elseif (!empty($receivingInsttutionId)) {
@@ -376,19 +365,16 @@ class WorkflowsController extends AppController
                 }
             } // POCOR-9935: end of the non-Student-Transfer path
 
-            Log::write('debug', '@POCOR9940 ajaxGetAssignees(auto_assign): final params.institution_id=' . ($params['institution_id'] ?? 'null')
-                . ' workflow_step_id=' . ($params['workflow_step_id'] ?? 'null'));
-
             $assigneeOptions = $SecurityGroupUsers->getAssigneeList($params);
 
-    //            Log::write('debug', 'Assignee:');
-    //            Log::write('debug', print_r($assigneeOptions, true));
+//            Log::write('debug', 'Assignee:');
+//            Log::write('debug', print_r($assigneeOptions, true));
 
             $defaultKey = empty($assigneeOptions) ? __('No options') : '-- ' . __('Select') . ' --';
             $options = $assigneeOptions;
 
             if (empty($options)) {
-    //                Log::write('debug', 'Auto Assign Assignee');
+//                Log::write('debug', 'Auto Assign Assignee');
 
                 $defaultKey = '';
                 $options = [$this->Auth->user('id') => __('Auto Assign')]; //POCOR-7080
