@@ -25,7 +25,12 @@ class WebhookController extends AppController
 
         $outputText = implode("\n", $output);
 
-        if ($returnVar === 0) {
+        //POCOR-9930: the processor exits immediately when another run holds its lock; say so
+        // instead of reporting success (text must match ProcessWebhookQueue::ALREADY_RUNNING_MESSAGE)
+        if ($returnVar === 0 && strpos($outputText, 'Another webhook queue processor is already running') !== false) {
+            $this->Alert->warning(__('Another webhook queue processor is already running. Please try again in a minute.'), ['type' => 'string', 'reset' => true]);
+            Log::info('[Webhook] Manual Process Queue skipped: another processor is running.');
+        } elseif ($returnVar === 0) {
             $this->Alert->success(__('Webhook queue processed successfully.'), ['type' => 'string', 'reset' => true]);
             Log::info('[Webhook] Queue processed via manual button. Output: ' . $outputText);
         } else {
