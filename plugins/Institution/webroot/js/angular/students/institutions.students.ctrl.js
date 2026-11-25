@@ -887,9 +887,11 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
 
             try {
                 const dateOfBirthValidationResponse = await userSvc.getDateOfBirthValidation(params);
-                const {validation_error, min_age, max_age, student_age} = dateOfBirthValidationResponse.data[0];
+                const {validation_error, min_age, max_age, student_age, message} = dateOfBirthValidationResponse.data[0];
 
-                if (validation_error === 1) {
+                if (validation_error === 1 && message) {
+                    error.date_of_birth = message; //POCOR-9947: server could not read the DOB in the configured date format
+                } else if (validation_error === 1) {
                     error.date_of_birth = `The student is ${student_age} years old in the given Academic Period. The student should be between ${min_age} to ${max_age} years old`;
                 } else {
                     userCtrl.unsetError('date_of_birth');
