@@ -42,7 +42,9 @@ class ProcessWebhookQueue extends Command
     const STATUS_SENT = 2;
     const STATUS_FAILED = -1;
 
-    //POCOR-9930: printed when another processor holds the lock (read by the Process Queue button)
+    //POCOR-9930: printed when another processor holds the lock. The CakePHP Process Queue button
+    // (plugins/Alert/src/Controller/WebhookController.php::processQueue) looks for this text in the
+    // command output; the two apps cannot share a constant, so change both together.
     const ALREADY_RUNNING_MESSAGE = 'Another webhook queue processor is already running; skipped.';
 
     //POCOR-9930: a PROCESSING claim older than this belongs to a process that died mid-send.
@@ -67,7 +69,15 @@ class ProcessWebhookQueue extends Command
 
         //POCOR-9930: one processor per database at a time, across processes and servers
         $lockName = $this->lockName();
-        if (!$this->acquireLock($lockName)) {
+        try {
+            $acquired = $this->acquireLock($lockName);
+        } catch (\Throwable $e) {
+            //POCOR-9930: a database error is a failure, not "another processor is running"
+            Log::error('[ProcessWebhookQueue] Could not acquire processor lock: ' . $e->getMessage());
+            $this->error('Could not acquire the webhook processor lock: ' . $e->getMessage());
+            return self::FAILURE;
+        }
+        if (!$acquired) {
             $this->line(self::ALREADY_RUNNING_MESSAGE);
             return self::SUCCESS;
         }
@@ -112,16 +122,14 @@ class ProcessWebhookQueue extends Command
     /**
      * POCOR-9930: non-blocking MySQL named lock. It belongs to this DB connection and is
      * released automatically if the process dies, so it can never get stuck.
+     *
+     * @return bool false only when another connection holds the lock
+     * @throws \Throwable on a database error (handled by the caller as a failure)
      */
     private function acquireLock(string $lockName): bool
     {
-        try {
-            $row = DB::selectOne('SELECT GET_LOCK(?, 0) AS acquired', [$lockName]);
-            return $row !== null && (int) $row->acquired === 1;
-        } catch (\Throwable $e) {
-            Log::error('[ProcessWebhookQueue] Could not acquire processor lock: ' . $e->getMessage());
-            return false;
-        }
+        $row = DB::selectOne('SELECT GET_LOCK(?, 0) AS acquired', [$lockName]);
+        return $row !== null && (int) $row->acquired === 1;
     }
 
     private function releaseLock(string $lockName): void
@@ -154,19 +162,7 @@ class ProcessWebhookQueue extends Command
 
         //POCOR-9930: a claim left in PROCESSING by a process that died mid-send is counted as a
         // failed attempt and returned to the retry flow (the exhausted check below then applies).
-        DB::table('webhook_queue')
-            ->where('status', self::STATUS_PROCESSING)
-            ->where(function ($query) use ($now) {
-                $query->whereNull('modified')
-                    ->orWhere('modified', '<', $now->copy()->subMinutes(self::STALE_CLAIM_MINUTES));
-            })
-            ->update([
-                'status' => self::STATUS_PENDING,
-                'retry_count' => DB::raw('retry_count + 1'),
-                'next_retry_at' => $now,
-                'last_error' => 'Processing was interrupted before a result was recorded',
-                'modified' => $now,
-            ]);
+        $this->recoverStaleClaims($now);
 
         //POCOR-9929: pending rows that already reached their retry limit are finalised as FAILED
         // (and their retry schedule cleared) so they are excluded for good and visible in Webhook Failures.
@@ -212,6 +208,50 @@ class ProcessWebhookQueue extends Command
 
         // Log::info("[ProcessWebhookQueue] Batch complete - Processed: {$processed}/{$count}");
         return $processed;
+    }
+
+    /**
+     * POCOR-9930: return claims left in PROCESSING by a process that died mid-send to the retry
+     * flow, counting the interrupted attempt and recording it in webhook_logs like any other
+     * failed attempt. Runs while holding the processor lock.
+     *
+     * @param \Illuminate\Support\Carbon $now
+     */
+    private function recoverStaleClaims($now): void
+    {
+        $error = 'Processing was interrupted before a result was recorded';
+
+        $stale = DB::table('webhook_queue')
+            ->where('status', self::STATUS_PROCESSING)
+            ->where(function ($query) use ($now) {
+                $query->whereNull('modified')
+                    ->orWhere('modified', '<', $now->copy()->subMinutes(self::STALE_CLAIM_MINUTES));
+            })
+            ->get();
+
+        foreach ($stale as $webhook) {
+            $recovered = DB::table('webhook_queue')
+                ->where('id', $webhook->id)
+                ->where('status', self::STATUS_PROCESSING)
+                ->where('retry_count', $webhook->retry_count)
+                ->update([
+                    'status' => self::STATUS_PENDING,
+                    'retry_count' => $webhook->retry_count + 1,
+                    'next_retry_at' => $now,
+                    'last_error' => $error,
+                    'modified' => $now,
+                ]);
+
+            if ($recovered > 0) {
+                Log::warning("[ProcessWebhookQueue] Webhook #{$webhook->id} recovered from an interrupted run");
+                $this->logWebhook(
+                    $webhook,
+                    ['status_code' => null, 'body' => null, 'duration_ms' => null, 'error' => $error],
+                    false,
+                    $webhook->retry_count + 1
+                );
+            }
+        }
     }
 
     /**
@@ -268,12 +308,14 @@ class ProcessWebhookQueue extends Command
         //POCOR-9930: send outside any transaction (WebhookSender never throws; it returns success=false)
         $result = $this->sender->send((array) $webhook);
 
-        //POCOR-9930: record the outcome. Every update is guarded by "still PROCESSING" so a claim
-        // that was meanwhile recovered as stale is never overwritten.
+        //POCOR-9930: record the outcome. Every update is guarded by "still PROCESSING on the attempt
+        // we claimed" so a claim that was meanwhile recovered as stale (retry_count raised) and
+        // possibly claimed again is never overwritten.
         DB::transaction(function () use ($webhook, $result, $retryLimit) {
             $owned = DB::table('webhook_queue')
                 ->where('id', $webhook->id)
-                ->where('status', self::STATUS_PROCESSING);
+                ->where('status', self::STATUS_PROCESSING)
+                ->where('retry_count', $webhook->retry_count);
 
             if ($result['success']) {
                 $owned->update([
