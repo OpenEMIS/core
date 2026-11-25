@@ -75,9 +75,11 @@ class CompetencyPeriodsTable extends ControllerActionTable
         $request = $this->request;
 
         //academic period filter
-        $extra['selectedPeriod'] = !empty($request->getQuery('period')) ? $request->getQuery('period') : $this->AcademicPeriods->getCurrent();
-        $data['periodOptions'] = $this->AcademicPeriods->getYearList();
-        $data['selectedPeriod'] = $extra['selectedPeriod'];
+        // POCOR-9944: selected period must be a year listed in the dropdown (not a term)
+        list($periodOptions, $selectedPeriod) = array_values($this->Templates->getAcademicPeriodOptions($request->getQuery('period')));
+        $extra['selectedPeriod'] = $selectedPeriod;
+        $data['periodOptions'] = $periodOptions;
+        $data['selectedPeriod'] = $selectedPeriod;
 
         //template filter
         $templateOptions = $this->Templates
@@ -238,8 +240,8 @@ class CompetencyPeriodsTable extends ControllerActionTable
     {
         if ($action === 'add' || $action === 'edit') {
             if ($action === 'add') {
-                $period = $request->getQuery('period');
-                $attr['default'] = !empty($period) ? $period : $this->AcademicPeriods->getCurrent();
+                // POCOR-9944: default must be a year listed in the dropdown (not a term)
+                $attr['default'] = $this->Templates->getAcademicPeriodOptions($request->getQuery('period'))['selectedPeriod'];
                 $data = $request->getData();
                 if (empty($data[$this->getAlias()]['academic_period_id'])) {
                     $data[$this->getAlias()]['academic_period_id'] = $attr['default'];
@@ -283,10 +285,8 @@ class CompetencyPeriodsTable extends ControllerActionTable
     {
         if ($action == 'add') {
             $selectedPeriod = $request->getData($this->aliasField('academic_period_id'));
-            if(!empty($selectedPeriod)){
-                $selectedPeriod = $request->getData($this->aliasField('academic_period_id'));
-            }else{
-                $selectedPeriod = $this->AcademicPeriods->getCurrent();
+            if (empty($selectedPeriod)) {
+                $selectedPeriod = $this->Templates->getAcademicPeriodOptions($request->getQuery('period'))['selectedPeriod'];
             }
             $templateOptions = [];
 
