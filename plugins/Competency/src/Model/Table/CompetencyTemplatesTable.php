@@ -168,11 +168,10 @@ class CompetencyTemplatesTable extends ControllerActionTable
         if ($action == 'view') {
             $attr['visible'] = false;
         } else if ($action == 'add') {
-            $AcademicPeriod = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
-            if (!empty($this->request->getQuery('period')) && empty($request->getData($this->aliasField('academic_period_id')))) {
-                $academicPeriodId = $this->request->getQuery('period');
-            } else {
-                $academicPeriodId = !empty($request->getData($this->aliasField('academic_period_id'))) ? $request->getData($this->aliasField('academic_period_id')) : $AcademicPeriod->getCurrent();    //POCOR-7066
+            // POCOR-9944: default must match the Academic Period dropdown (a year, not a term)
+            $academicPeriodId = $request->getData($this->aliasField('academic_period_id'));
+            if (empty($academicPeriodId)) {
+                $academicPeriodId = $this->getAcademicPeriodOptions($this->request->getQuery('period'))['selectedPeriod'];
             }
 
             $programmeOptions = $EducationProgrammes
@@ -285,10 +284,27 @@ class CompetencyTemplatesTable extends ControllerActionTable
     public function getAcademicPeriodOptions($querystringPeriod)
     {
         $periodOptions = $this->AcademicPeriods->getYearList();
-        if ($querystringPeriod) {
+        if ($querystringPeriod && array_key_exists($querystringPeriod, $periodOptions)) {
             $selectedPeriod = $querystringPeriod;
         } else {
             $selectedPeriod = $this->AcademicPeriods->getCurrent();
+
+            // POCOR-9944: getCurrent() can return a non-year period (e.g. a term),
+            // which is not in the year dropdown. Walk up to its parent year.
+            $visited = [];
+            while ($selectedPeriod && !array_key_exists($selectedPeriod, $periodOptions) && !in_array($selectedPeriod, $visited)) {
+                $visited[] = $selectedPeriod;
+                $period = $this->AcademicPeriods->find()
+                    ->select([$this->AcademicPeriods->aliasField('parent_id')])
+                    ->where([$this->AcademicPeriods->aliasField('id') => $selectedPeriod])
+                    ->first();
+                $selectedPeriod = !empty($period) ? $period->parent_id : null;
+            }
+
+            // Still not a listed year: default to the first year in the dropdown
+            if (!$selectedPeriod || !array_key_exists($selectedPeriod, $periodOptions)) {
+                $selectedPeriod = !empty($periodOptions) ? key($periodOptions) : 0;
+            }
         }
 
         return compact('periodOptions', 'selectedPeriod');

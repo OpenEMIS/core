@@ -1150,6 +1150,33 @@ class AcademicPeriodsTable extends ControllerActionTable
         }
     } //POCOR-6347 ends
 
+    /**
+     * POCOR-9944: getCurrent() can return a non-year period (e.g. a term), which is
+     * not in the year dropdowns built from getYearList(). Returns the year that
+     * contains the current period, or the first year in the list as a fallback.
+     */
+    public function getCurrentYear()
+    {
+        $yearList = $this->getYearList();
+        $periodId = $this->getCurrent();
+
+        $visited = [];
+        while ($periodId && !array_key_exists($periodId, $yearList) && !in_array($periodId, $visited)) {
+            $visited[] = $periodId;
+            $period = $this->find()
+                ->select([$this->aliasField('parent_id')])
+                ->where([$this->aliasField('id') => $periodId])
+                ->first();
+            $periodId = !empty($period) ? $period->parent_id : null;
+        }
+
+        if (!$periodId || !array_key_exists($periodId, $yearList)) {
+            $periodId = !empty($yearList) ? key($yearList) : 0;
+        }
+
+        return $periodId;
+    }
+
     public function getCurrent()
     {
         $query = $this->find()

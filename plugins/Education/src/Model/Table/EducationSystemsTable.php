@@ -83,7 +83,7 @@ class EducationSystemsTable extends ControllerActionTable
         if ($querystringPeriod) {
             $selectedPeriod = $querystringPeriod;
         } else {
-            $selectedPeriod = $this->AcademicPeriods->getCurrent();
+            $selectedPeriod = $this->AcademicPeriods->getCurrentYear();
         }
 
         return compact('periodOptions', 'selectedPeriod');
@@ -96,7 +96,7 @@ class EducationSystemsTable extends ControllerActionTable
         if($this->request->getParam('action') != 'CopySystems'){
         	$academicPeriodOptions = $this->AcademicPeriods->getYearList(['isEditable' => true]);
 	        //$selectedAcademicPeriod = !is_null($serverRequest->getQuery('academic_period_id')) ? $serverRequest->getQuery('academic_period_id') : $this->AcademicPeriods->getCurrent();
-	        $selectedAcademicPeriod = !is_null($this->request->getQuery('academic_period_id')) ? $this->request->getQuery('academic_period_id') : $this->AcademicPeriods->getCurrent();
+	        $selectedAcademicPeriod = !is_null($this->request->getQuery('academic_period_id')) ? $this->request->getQuery('academic_period_id') : $this->AcademicPeriods->getCurrentYear();
             $this->controller->set(compact('academicPeriodOptions', 'selectedAcademicPeriod'));
 	        $where[$this->aliasField('academic_period_id')] = $selectedAcademicPeriod;
 	        $extra['elements']['controls'] = ['name' => 'Education.controls', 'data' => [], 'options' => [], 'order' => 1];
@@ -238,7 +238,7 @@ class EducationSystemsTable extends ControllerActionTable
             	if( !empty($this->request->getData()['EducationSystems']['start_year']) ){
 					$selectedPeriod =$this->request->getData()['EducationSystems']['start_year'];
             	}else{
-            		$selectedPeriod = $this->AcademicPeriods->getCurrent();
+            		$selectedPeriod = $this->AcademicPeriods->getCurrentYear();
             	}
             	$AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
             	$educationSytems = TableRegistry::getTableLocator()->get('Education.EducationSystems');
