@@ -2162,6 +2162,31 @@ class WorkflowBehavior extends Behavior
                                 $autoAssignAssignee = $event->getResult();
                             }
                             $actionType = $actionObj->action;
+
+                            // POCOR-9940: resolve institution_id the same reliable way
+                            // autoAssignAssignee() already does (further below in this same
+                            // class) - via the onSetCustomAssigneeParams event, which lets
+                            // entity-specific tables (eg InstitutionStaffTransfersTable,
+                            // switching between previous_institution_id/new_institution_id
+                            // depending on whose turn it is to act) resolve the correct
+                            // institution. Falls back to a plain institution_id field for
+                            // entities that don't need this. Passed through so the assignee
+                            // AJAX call (ajaxGetAssignees) doesn't have to guess it from the
+                            // Referer header or stale session state, which was the root cause
+                            // of the wrong-institution bug.
+                            $customAssigneeParams = ['institution_id' => $entity->institution_id ?? null];
+                            $customParamsEvent = $model->dispatchEvent('Workflow.onSetCustomAssigneeParams', [$entity, $customAssigneeParams], $this);
+                            if ($customParamsEvent->getResult()) {
+                                $customAssigneeParams = $customParamsEvent->getResult();
+                            }
+
+                            Log::write('debug', '@POCOR9940 setToolbarButtons: model=' . get_class($model)
+                                . ' record_id=' . ($entity->id ?? 'null')
+                                . ' status_id=' . ($entity->status_id ?? 'null')
+                                . ' action_id=' . ($actionObj->id ?? 'null')
+                                . ' action_name=' . ($actionObj->name ?? 'null')
+                                . ' resolved_institution_id=' . ($customAssigneeParams['institution_id'] ?? 'null'));
+
                             $button = [
                                 'id' => $actionObj->id,
                                 'name' => $actionObj->name,
@@ -2173,7 +2198,9 @@ class WorkflowBehavior extends Behavior
                                 'event_description' => $eventDescription,
                                 'is_school_based' => $isSchoolBased,
                                 'auto_assign_assignee' => $autoAssignAssignee,
-                                'modal_visible_field' => $visibleField
+                                'modal_visible_field' => $visibleField,
+                                'record_id' => $entity->id ?? null,
+                                'institution_id' => $customAssigneeParams['institution_id'] ?? null
                             ];
 
                             $json = json_encode($button, JSON_NUMERIC_CHECK);
