@@ -1339,6 +1339,7 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
             cellStyle: {
                 lineHeight: '45px'
             },
+            minWidth: 110, // POCOR-9903
             maxWidth: 125
         });
         columnDefs.push({
@@ -1352,7 +1353,7 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
             cellStyle: {
                 lineHeight: '45px'
             },
-            minWidth: 100,
+            minWidth: 150, // POCOR-9903
             maxWidth: 250
         });
         columnDefs.push({
@@ -1365,6 +1366,7 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
             cellStyle: {
                 lineHeight: '45px'
             },
+            minWidth: 90, // POCOR-9903
             maxWidth: 100
         });
         columnDefs.push({
@@ -1413,7 +1415,7 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
                 cellStyle: {
                     lineHeight: '45px'
                 },
-                minWidth: 130
+                minWidth: 160 // fits "Physical Education / Assessment / Period 1" on three lines
             });
         });
 
@@ -1436,6 +1438,7 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
                 cellStyle: {
                     lineHeight: '45px'
                 },
+                minWidth: 100, // POCOR-9903
                 maxWidth: 140
             };
             columnDefs.push(columnDef);
@@ -1471,6 +1474,7 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
                     overflowY: 'auto',
                     lineHeight: '45px'
                 },
+                minWidth: 150, // POCOR-9903
                 maxWidth: 350
             };
             columnDef = this.renderSelect(allowEdit, columnDef, extra, _comments);
@@ -1496,6 +1500,7 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
                 cellStyle: {
                     lineHeight: '45px'
                 },
+                minWidth: 110, // POCOR-9903
                 maxWidth: 140
             };
             columnDefs.push(columnDef);
@@ -1517,6 +1522,7 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
                 overflowY: 'auto'
             },
             autoHeight: true,
+            minWidth: 200, // POCOR-9903: keep the comment box usable beside many mark columns
             cellEditor: _commentTextEditor
         };
         columnDef = this.renderText(allowEdit, columnDef, extra, _comments);

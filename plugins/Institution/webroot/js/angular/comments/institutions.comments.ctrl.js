@@ -325,7 +325,7 @@ function InstitutionCommentsController($scope, $anchorScroll, $filter, $q, Utils
             },
             columnDefs: [],
             rowData: [],
-            headerHeight: 50, // POCOR-9903: room for two-line subject/period mark headers
+            headerHeight: 64, // POCOR-9903: room for three-line subject/period mark headers
             rowHeight: 60,
             enableColResize: true, // POCOR-9903: users can drag column widths (many mark columns)
             enableSorting: false,
