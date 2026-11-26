@@ -1415,7 +1415,7 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
                 cellStyle: {
                     lineHeight: '45px'
                 },
-                minWidth: 160 // fits "Physical Education / Assessment / Period 1" on three lines
+                minWidth: 160 
             });
         });
 
