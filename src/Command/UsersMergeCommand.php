@@ -128,6 +128,17 @@ class UsersMergeCommand extends Command
                 $this->dlog('locked merge row id=' . $this->mergeId);
                 //MERGE-DEBUG --end
 
+                //POCOR-9953 --start
+                // Never merge INTO an inactive (e.g. already merged-away) account: its
+                // records would land on an account that is hidden everywhere.
+                if ((int)$base->get('status') !== 1) {
+                    throw new \RuntimeException(sprintf(
+                        'Base account %s is inactive. Merge into the active account instead.',
+                        $base->get('openemis_no')
+                    ));
+                }
+                //POCOR-9953 --end
+
                 //POCOR-9794: merging users of different types (Student/Staff/Guardian) is
                 // now explicitly allowed per product decision - the merged person may hold
                 // more than one role rather than being forced into a single type. The
@@ -532,6 +543,28 @@ class UsersMergeCommand extends Command
                             $mergeId
                         ));
 
+                        //POCOR-9953 --start
+                        // Base already holds the identical CURRENT enrolment (same
+                        // institution, grade, period, dates, status). Leaving MERGE's copy
+                        // keeps the inactive account "enrolled", so it is offered for
+                        // class assignment, promotion, etc. Remove that exact duplicate;
+                        // the full row is logged so it can be restored if ever needed.
+                        $removed = false;
+                        if ($this->isDuplicateCurrentEnrolment($conn, $table, $fkCol, $row)) {
+                            $conn->execute(
+                                "DELETE FROM `institution_students` WHERE `id` = :id AND `student_id` = :merge",
+                                ['id' => $row['id'], 'merge' => $mergeId]
+                            );
+                            $removed = true;
+                            Log::write('info', sprintf(
+                                '[UsersMergeCommand] base_id=%d merge_id=%d: removed duplicate CURRENT enrolment: %s',
+                                $baseId,
+                                $mergeId,
+                                json_encode($row)
+                            ));
+                        }
+                        //POCOR-9953 --end
+
                         //POCOR-9794: base already has the equivalent record - this is a
                         // resolved conflict (base wins), not a failure. Record it
                         // structurally instead of only as a log line.
@@ -539,6 +572,7 @@ class UsersMergeCommand extends Command
                             'table' => $table,
                             'column' => $fkCol,
                             'row_id' => $rowIdentifier,
+                            'removed' => $removed, //POCOR-9953
                         ];
 
                         continue;
@@ -787,6 +821,30 @@ class UsersMergeCommand extends Command
             );
         }
     }
+
+    //POCOR-9953 --start
+    /** @var int|null|false CURRENT student status id (false = not looked up yet) */
+    private $currentStatusId = false;
+
+    /**
+     * True when $row is a CURRENT institution_students enrolment owned by MERGE. Only
+     * called for rows already found to duplicate one of BASE's (wouldCauseDuplicate).
+     */
+    private function isDuplicateCurrentEnrolment($conn, string $table, string $fkCol, array $row): bool
+    {
+        if ($table !== 'institution_students' || $fkCol !== 'student_id' || empty($row['id'])) {
+            return false;
+        }
+        if ($this->currentStatusId === false) {
+            $status = $conn->execute(
+                "SELECT `id` FROM `student_statuses` WHERE `code` = 'CURRENT' LIMIT 1"
+            )->fetch('assoc');
+            $this->currentStatusId = $status ? (int)$status['id'] : null;
+        }
+        return $this->currentStatusId !== null
+            && (int)($row['student_status_id'] ?? 0) === $this->currentStatusId;
+    }
+    //POCOR-9953 --end
 
     //POCOR-9778 MERGE-FIX --start
     /**

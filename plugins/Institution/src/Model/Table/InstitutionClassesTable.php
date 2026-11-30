@@ -1260,6 +1260,20 @@ class InstitutionClassesTable extends ControllerActionTable
         $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $configureStudentName = $ConfigItems->value("configure_student_name");
 
+        //POCOR-9953 --start
+        // Current academic year only: hide students whose account is inactive (e.g. a
+        // merged duplicate), matching the Students list (POCOR-9410) and the class
+        // totals (POCOR-9908). Past years keep showing them so history is unchanged.
+        // Display only - the class rows themselves are not touched.
+        if ($entity->has('academic_period') && (int)$entity->academic_period->current === 1) {
+            foreach ($entity->class_students as $key => $value) {
+                if (!empty($value->user) && (int)$value->user->status !== 1) {
+                    unset($entity->class_students[$key]);
+                }
+            }
+        }
+        //POCOR-9953 --end
+
         foreach ($entity->class_students as $key => $value) {
             if (!empty($value->education_grade)) { //grade filter
                 $gradeOptions[$value->education_grade->id]['name'] = $value->education_grade->name;
@@ -1844,6 +1858,7 @@ class InstitutionClassesTable extends ControllerActionTable
                 $students->aliasField('student_status_id') => $enrolled,
                 $students->aliasField('education_grade_id') . ' IN' => $classGrades,
                 $students->aliasField('academic_period_id')  => $academicPeriodId,
+                'Users.status' => 1, //POCOR-9953: inactive (e.g. merged) accounts cannot be assigned to a class
                 'ClassStudents.id IS NULL' //dont have class assigned
             ])
             ->order([

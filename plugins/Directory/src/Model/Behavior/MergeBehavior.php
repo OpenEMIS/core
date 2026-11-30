@@ -103,6 +103,15 @@ class MergeBehavior extends Behavior
                     return $first_entity;
                 }
 
+                //POCOR-9953 --start
+                // Records must not be moved into an inactive (e.g. already merged-away)
+                // account - they would be hidden. UsersMergeCommand enforces the same rule.
+                if ((int)$first_entity->status !== 1) {
+                    $model->Alert->error(__('This account is inactive. Please merge into the active account instead.'), ['type' => 'string', 'reset' => true]);
+                    return $first_entity;
+                }
+                //POCOR-9953 --end
+
                 $SystemProcesses = \Cake\ORM\TableRegistry::getTableLocator()->get('SystemProcesses');
 
                 $name = 'UsersMerge';
