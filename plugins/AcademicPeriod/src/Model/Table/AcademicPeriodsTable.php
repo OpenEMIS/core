@@ -323,25 +323,9 @@ class AcademicPeriodsTable extends ControllerActionTable
                 ->execute();
             //POCOR-8645 end
         }
-        //POCOR-8645 start
-        else {
-            $condition = [
-                'parent_id' => $entity->parent_id,
-                'current' => 1
-            ];
-            if (!$entity->isNew()) {
-                $condition['id != '] = $entity->id;
-            }
-            $academicPeriodChildData = $this->find()->where($condition)->first();
-            if (empty($academicPeriodChildData)) {
-                $query = $this->query();
-                $updateResult = $query->update()
-                    ->set(['current' => $entity->current])
-                    ->where(['id' => $entity->parent_id])
-                    ->execute();
-            }
-        }
-        //POCOR-8645 end
+        //POCOR-9954: the POCOR-8645 else-branch that cleared the parent's current flag when a
+        //non-current child was saved is removed. It made adding a Term (Current = No) under the
+        //current Year silently un-set the Year, leaving no current Year at all.
 
     }
 
@@ -430,7 +414,8 @@ class AcademicPeriodsTable extends ControllerActionTable
         //POCOR-6825[END]
         if ($entity->getDirty('current')) { //check whether default value has been changed
             if ($entity->current) {
-                $this->triggerUpdateInstitutionShiftTypeShell($entity->id);
+                //POCOR-9954: shifts are per Year - pass the Year even when a Term was made current
+                $this->triggerUpdateInstitutionShiftTypeShell($this->getTopLevelAncestorId($entity->id));
             }
         }
 
@@ -1177,38 +1162,95 @@ class AcademicPeriodsTable extends ControllerActionTable
         return $periodId;
     }
 
+    /**
+     * POCOR-9954: a Term and its parent Year can both be flagged current (POCOR-8645), but
+     * academic data (classes, templates, periods, shifts, ...) is configured per Year and almost
+     * every dropdown only lists Years. So the current period is always resolved at the top level:
+     * top-level periods are preferred, and a current lower-level period resolves to its Year.
+     * Single-level setups are unaffected (every period is already a Year).
+     */
     public function getCurrent()
     {
-        $query = $this->find()
-            ->select([$this->aliasField('id')])
-            ->where([
-                $this->aliasField('editable') => 1,
-                $this->aliasField('visible') . ' > 0',
-                $this->aliasField('current') => 1,
-                $this->aliasField('parent_id') . ' > 0',
-            ])
-            ->order(['start_date DESC']);
-        $countQuery = $query->count();
-        if ($countQuery > 0) {
-            $result = $query->first();
-            return $result->id;
-        } else {
-            $query = $this->find()
-                ->select([$this->aliasField('id')])
-                ->where([
-                    $this->aliasField('editable') => 1,
-                    $this->aliasField('visible') . ' > 0',
-                    $this->aliasField('parent_id') . ' > 0',
-                ])
-                ->order(['start_date DESC']);
-            $countQuery = $query->count();
-            if ($countQuery > 0) {
-                $result = $query->first();
-                return $result->id;
-            } else {
-                return 0;
+        $conditions = [
+            $this->aliasField('editable') => 1,
+            $this->aliasField('visible') . ' > 0',
+            $this->aliasField('parent_id') . ' > 0',
+        ];
+        $topLevelId = $this->getTopLevelId();
+        $topLevelOnly = $topLevelId ? [$this->aliasField('academic_period_level_id') => $topLevelId] : [];
+
+        // current Year first; then any current period (resolved to its Year below);
+        // then the same two steps without the current flag (old fallback: latest start date)
+        $attempts = [
+            $conditions + [$this->aliasField('current') => 1] + $topLevelOnly,
+            $conditions + [$this->aliasField('current') => 1],
+            $conditions + $topLevelOnly,
+            $conditions,
+        ];
+        foreach ($attempts as $where) {
+            $result = $this->find()
+                ->select([$this->aliasField('id'), $this->aliasField('academic_period_level_id')])
+                ->where($where)
+                ->order([$this->aliasField('start_date') => 'DESC'])
+                ->first();
+            if (!empty($result)) {
+                return (!$topLevelId || $result->academic_period_level_id == $topLevelId)
+                    ? $result->id
+                    : $this->getTopLevelAncestorId($result->id);
             }
         }
+
+        return 0;
+    }
+
+    /**
+     * POCOR-9954: id of the top academic period level (Year), memoized per table instance
+     * because getCurrent() is called from hundreds of places, often several times per request.
+     */
+    private $topLevelId = null;
+
+    private function getTopLevelId()
+    {
+        if ($this->topLevelId === null) {
+            $topLevel = $this->Levels->find()
+                ->select([$this->Levels->aliasField('id')])
+                ->order([$this->Levels->aliasField('level') => 'ASC'])
+                ->first();
+            $this->topLevelId = !empty($topLevel) ? $topLevel->id : 0;
+        }
+
+        return $this->topLevelId;
+    }
+
+    /**
+     * POCOR-9954: walks up parent_id from a period to its top-level (Year) ancestor.
+     * Returns the given id unchanged if it is already top level or the chain is broken.
+     */
+    public function getTopLevelAncestorId($periodId)
+    {
+        $topLevelId = $this->getTopLevelId();
+        if (!$topLevelId) {
+            return $periodId;
+        }
+
+        $id = $periodId;
+        $visited = [];
+        while ($id && !in_array($id, $visited)) {
+            $visited[] = $id;
+            $period = $this->find()
+                ->select([$this->aliasField('parent_id'), $this->aliasField('academic_period_level_id')])
+                ->where([$this->aliasField('id') => $id])
+                ->first();
+            if (empty($period)) {
+                break;
+            }
+            if ($period->academic_period_level_id == $topLevelId) {
+                return $id;
+            }
+            $id = $period->parent_id;
+        }
+
+        return $periodId;
     }
 
     public function generateMonthsByDates($startDate, $endDate)
