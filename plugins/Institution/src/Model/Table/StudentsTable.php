@@ -2802,14 +2802,15 @@ class StudentsTable extends ControllerActionTable
             return $params;
         }
 
-        // 1. Class + grade combinations whose attendance was marked today, with the
-        //    number of marked slots (period / subject) for each.
+        // 1. Class + grade (+ subject) combinations whose attendance was marked today,
+        //    with the number of marked slots for each. subject_id = 0 rows are periods.
         $MarkedRecords = TableRegistry::getTableLocator()->get('Attendance.StudentAttendanceMarkedRecords');
         $markedQuery = $MarkedRecords->find();
         $markedRows = $markedQuery
             ->select([
                 'institution_class_id' => $MarkedRecords->aliasField('institution_class_id'),
                 'education_grade_id' => $MarkedRecords->aliasField('education_grade_id'),
+                'subject_id' => $MarkedRecords->aliasField('subject_id'),
                 'marked_slots' => $markedQuery->func()->count('*'),
             ])
             ->where([
@@ -2821,6 +2822,7 @@ class StudentsTable extends ControllerActionTable
             ->group([
                 $MarkedRecords->aliasField('institution_class_id'),
                 $MarkedRecords->aliasField('education_grade_id'),
+                $MarkedRecords->aliasField('subject_id'),
             ])
             ->enableHydration(false)
             ->toArray();
@@ -2832,8 +2834,7 @@ class StudentsTable extends ControllerActionTable
         $classIds = array_values(array_unique(array_column($markedRows, 'institution_class_id')));
 
         // 2. Enrolled students of those classes. The grade comes from the class
-        //    student record (same as the Student Attendances page), never from
-        //    institution_students.
+        //    student record (same as the Student Attendances page).
         $statuses = TableRegistry::getTableLocator()->get('Student.StudentStatuses')->findCodeList();
         $ClassStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionClassStudents');
         $studentWhere = [
@@ -2844,6 +2845,28 @@ class StudentsTable extends ControllerActionTable
         if (!empty($studentId)) {
             $studentWhere[$ClassStudents->aliasField('student_id')] = $studentId;
         }
+
+        // Same roster rule as the Student Attendances page
+        // (StudentAttendancesTable::getAttendanceBasicQuery / getAttendanceDailyQueryWithDayCondition):
+        // the class placement only counts if the student has an Enrolled record at this
+        // institution, for the class grade, covering today. Stale placements (e.g. the
+        // student is now enrolled at another school) are left out.
+        $InstitutionStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionStudents');
+        $currentEnrolment = $InstitutionStudents->find()
+            ->select(['enrolled' => 1])
+            ->where([
+                $InstitutionStudents->aliasField('student_id') . ' = ' . $ClassStudents->aliasField('student_id'),
+                $InstitutionStudents->aliasField('education_grade_id') . ' = ' . $ClassStudents->aliasField('education_grade_id'),
+                $InstitutionStudents->aliasField('institution_id') => $institutionId,
+                $InstitutionStudents->aliasField('academic_period_id') => $currentYearId,
+                $InstitutionStudents->aliasField('student_status_id') => $statuses['CURRENT'],
+                $InstitutionStudents->aliasField('start_date <=') => $today,
+                'OR' => [
+                    $InstitutionStudents->aliasField('end_date IS') => null,
+                    $InstitutionStudents->aliasField('end_date >=') => $today,
+                ],
+            ]);
+
         $classStudents = $ClassStudents->find()
             ->select([
                 'student_id' => $ClassStudents->aliasField('student_id'),
@@ -2864,6 +2887,9 @@ class StudentsTable extends ControllerActionTable
                 'DashboardLevels.id = DashboardCycles.education_level_id'
             ])
             ->where($studentWhere)
+            ->where(function ($exp) use ($currentEnrolment) {
+                return $exp->exists($currentEnrolment);
+            })
             ->order([
                 'DashboardLevels.order' => 'ASC',
                 'DashboardCycles.order' => 'ASC',
@@ -2906,14 +2932,41 @@ class StudentsTable extends ControllerActionTable
             ->enableHydration(false)
             ->toArray();
 
-        // 4. Count each student once, under their own class grade (see DashboardStudentAttendance).
+        // 4. Subject-based marking: a student only has records for the subjects they
+        //    take, so only those subjects count towards their marked slots
+        //    (same as the page, which lists institution_subject_students per subject).
+        $subjectEnrolments = [];
+        $markedSubjectIds = array_values(array_unique(array_filter(array_map('intval', array_column($markedRows, 'subject_id')))));
+        if (!empty($markedSubjectIds)) {
+            $SubjectStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents');
+            $subjectWhere = [
+                $SubjectStudents->aliasField('institution_class_id IN') => $classIds,
+                $SubjectStudents->aliasField('institution_subject_id IN') => $markedSubjectIds,
+            ];
+            if (!empty($studentId)) {
+                $subjectWhere[$SubjectStudents->aliasField('student_id')] = $studentId;
+            }
+            $subjectEnrolments = $SubjectStudents->find()
+                ->select([
+                    'student_id' => $SubjectStudents->aliasField('student_id'),
+                    'institution_class_id' => $SubjectStudents->aliasField('institution_class_id'),
+                    'institution_subject_id' => $SubjectStudents->aliasField('institution_subject_id'),
+                ])
+                ->where($subjectWhere)
+                ->distinct()
+                ->enableHydration(false)
+                ->toArray();
+        }
+
+        // 5. Count each student once, under their own class grade (see DashboardStudentAttendance).
         $dailyConfig = TableRegistry::getTableLocator()->get('Configuration.ConfigItems')->value('calculate_daily_attendance');
         $counts = \Institution\Utility\DashboardStudentAttendance::count(
             $markedRows,
             $classStudents,
             $absenceRows,
             $absenceCodes,
-            $dailyConfig
+            $dailyConfig,
+            $subjectEnrolments
         );
         foreach (['Present', 'Absent', 'Late'] as $series) {
             $dataSet[$series]['data'] = $counts[$series];
