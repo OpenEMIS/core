@@ -893,7 +893,20 @@ function InstitutionsStaffSvc($http, $q, $filter, KdOrmSvc, $window) {
         }
     }
 
-    async function formatDate(datetime){
+    /**
+     * @param datetime value to format in the configured date_format
+     * @param isDisplayValue POCOR-9947: true when datetime is the form's own field value (datepicker input, or
+     *        date_of_birth_formatted from internal search), which is already in the configured display format.
+     *        makeDate() only reads ISO and legacy d-m-Y, so re-parsing e.g. '09/10/2020' gave '' and cleared the
+     *        DOB on Back. Leave it false for values from elsewhere (external sources, academic periods): an
+     *        unknown format there must not pass through, or it would be saved read as the site's format.
+     */
+    async function formatDate(datetime, isDisplayValue){
+        if (isDisplayValue === true && typeof datetime === 'string' && datetime.trim() !== ''
+            && !/^\d{4}-\d{1,2}-\d{1,2}/.test(datetime.trim())
+            && !/^\d{1,2}-\d{1,2}-\d{4}$/.test(datetime.trim())) {
+            return Promise.resolve(datetime);
+        }
         var date = this.makeDate(datetime); // or whatever you already use
         if (!date) return Promise.resolve('');
 
@@ -917,7 +930,8 @@ function InstitutionsStaffSvc($http, $q, $filter, KdOrmSvc, $window) {
             return formatted;
         }).catch(() => {
             // fallback
-            return date.toISOString().slice(0, 10); // 'YYYY-MM-DD'
+            //POCOR-9947: build Y-m-d from local parts - toISOString() converts to UTC and gives the previous day east of UTC
+            return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
         });
     }
 
