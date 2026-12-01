@@ -548,8 +548,13 @@ class UsersMergeCommand extends Command
                         // subject row. Leaving MERGE's copy keeps the inactive account
                         // enrolled and sitting in the class and its subjects. Remove that
                         // exact duplicate; the full row is logged so it can be restored.
+                        // Only when BASE's clashing row is CURRENT too: the class/subject keys
+                        // have no status, so BASE's row may be WITHDRAWN/TRANSFERRED; then
+                        // MERGE's CURRENT row is the live placement and must be kept.
                         $removed = false;
-                        if ($this->isDuplicateCurrentEnrolment($conn, $table, $fkCol, $row)) {
+                        if ($this->isDuplicateCurrentEnrolment($conn, $table, $fkCol, $row)
+                            && $this->baseHasCurrentMatch($conn, $table, $fkCol, $baseId, $row, $uniqueIndexes)
+                        ) {
                             $removed = $this->deleteMergeRow($conn, $table, $fkCol, $mergeId, $row, $uniqueIndexes);
                             if ($removed) {
                                 Log::write('info', sprintf(
@@ -848,6 +853,40 @@ class UsersMergeCommand extends Command
         }
         return $this->currentStatusId !== null
             && (int)($row['student_status_id'] ?? 0) === $this->currentStatusId;
+    }
+
+    /**
+     * True when BASE has a CURRENT row on the same unique key as MERGE's $row, i.e. the
+     * clash is with a live BASE placement (not a WITHDRAWN/TRANSFERRED one). Checks every
+     * unique key that contains $fkCol (indexed lookup, student_id leads those keys).
+     */
+    private function baseHasCurrentMatch($conn, string $table, string $fkCol, int $baseId, array $row, array $uniqueIndexes): bool
+    {
+        foreach ($uniqueIndexes as $columns) {
+            if (!is_array($columns) || !in_array($fkCol, $columns, true)) {
+                continue;
+            }
+            $conditions = ["`$fkCol` = :base", '`student_status_id` = :current'];
+            $params = ['base' => $baseId, 'current' => $this->currentStatusId];
+            foreach (array_values($columns) as $i => $col) {
+                if ($col === $fkCol || $col === 'student_status_id') {
+                    continue;
+                }
+                if (!array_key_exists($col, $row)) {
+                    continue 2;
+                }
+                $conditions[] = "`$col` <=> :k$i";
+                $params["k$i"] = $row[$col];
+            }
+            $found = $conn->execute(
+                "SELECT 1 FROM `$table` WHERE " . implode(' AND ', $conditions) . ' LIMIT 1',
+                $params
+            )->fetch();
+            if ($found) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
