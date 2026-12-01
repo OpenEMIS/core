@@ -360,6 +360,23 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
         $period = $options['attendance_period_id']; //POCOR-8383
         $subjectId = isset($options['subject_id']) ? (int)$options['subject_id'] : 0; //POCOR-9617
 
+        // POCOR-9955: no toggling of No Scheduled Class in a non-editable Academic Period;
+        // return the current state unchanged so the page simply reloads it
+        if (!$this->AcademicPeriods->getEditable($academicPeriodId)) {
+            $storedPeriod    = ($subjectId > 0) ? 0 : (int)$period;
+            $storedSubjectId = ($subjectId > 0) ? $subjectId : 0;
+            return $this->find()->where([
+                $this->aliasField('institution_class_id') => $institutionClassId,
+                $this->aliasField('education_grade_id')   => $educationGradeId,
+                $this->aliasField('institution_id')       => $institutionId,
+                $this->aliasField('academic_period_id')   => $academicPeriodId,
+                $this->aliasField('date')                 => $day,
+                $this->aliasField('period')               => $storedPeriod,
+                $this->aliasField('subject_id')           => $storedSubjectId,
+                $this->aliasField('no_scheduled_class')   => 1,
+            ])->limit(1);
+        }
+
         // Log::debug('[TEMP-LOG] findNoScheduledClass: START class=' . $institutionClassId . ' date=' . $day . ' period=' . $period . ' subject=' . $subjectId);
 
         //POCOR-9617: start
