@@ -157,8 +157,7 @@ class StudentAbsencesPeriodDetailsTable extends AppTable
 
         // POCOR-9955: attendance of a non-editable Academic Period must not be changed
         // (this also covers marking PRESENT, which deletes the absence row below)
-        if (!empty($entity->academic_period_id)
-            && !$this->AcademicPeriods->getEditable($entity->academic_period_id)) {
+        if (!$this->AcademicPeriods->getEditable((int)$entity->academic_period_id)) {
             $entity->setError('academic_period_id', __('Academic Period is not editable'));
             $event->stopPropagation();
             return false;

@@ -36,6 +36,13 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
     //POCOR-7023 starts
     public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
+        // POCOR-9955: block marking attendance (incl. direct REST add/edit) in a non-editable Academic Period
+        if (!$this->AcademicPeriods->getEditable((int)$entity->academic_period_id)) {
+            $entity->setError('academic_period_id', __('Academic Period is not editable'));
+            $event->stopPropagation();
+            return false;
+        }
+
         $path_uri = '/restful/v2/Attendance-StudentAttendanceMarkedRecords.json';
         $requestMethod = isset($_SERVER['REQUEST_METHOD']) ? strtoupper($_SERVER['REQUEST_METHOD']) : ''; //POCOR-9617
         if (is_int(strpos($_SERVER['REQUEST_URI'], $path_uri)) && in_array($requestMethod, ['POST', 'PUT', 'PATCH'])) { //POCOR-9617: skip on GET (internal saves from findNoScheduledClass)
@@ -362,7 +369,7 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
 
         // POCOR-9955: no toggling of No Scheduled Class in a non-editable Academic Period;
         // return the current state unchanged so the page simply reloads it
-        if (!$this->AcademicPeriods->getEditable($academicPeriodId)) {
+        if (!$this->AcademicPeriods->getEditable((int)$academicPeriodId)) { // (int): get(null/'') would throw InvalidPrimaryKeyException
             $storedPeriod    = ($subjectId > 0) ? 0 : (int)$period;
             $storedSubjectId = ($subjectId > 0) ? $subjectId : 0;
             return $this->find()->where([
