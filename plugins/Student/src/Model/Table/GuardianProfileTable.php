@@ -91,7 +91,9 @@ class GuardianProfileTable extends ControllerActionTable
         $this->field('preferred_name');
         $this->field('gender_id');
         $this->field('email');
-         $this->field('date_of_birth', ['type' => 'readonly']);
+        //POCOR-9947: 'readonly' printed the raw Date object (CakePHP's locale short format, e.g. 10/9/00) instead of
+        //the System Configuration date_format; 'date' formats it via onFormatDate like every other profile page.
+        $this->field('date_of_birth', ['type' => 'date']);
         $this->field('mobile_number');
         
     }

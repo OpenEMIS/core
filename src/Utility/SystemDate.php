@@ -56,11 +56,7 @@ class SystemDate
         $normalized = preg_replace('/(\d+)(st|nd|rd|th)\b/i', '$1', $value);
         $normalized = trim(preg_replace('/(\d+)S\b/', '$1', $normalized));
 
-        if ($dateFormat === null) {
-            $dateFormat = TableRegistry::getTableLocator()->get('Configuration.ConfigItems')->value('date_format');
-        }
-        $systemDateFormat = $dateFormat ?: self::DEFAULT_FORMAT;
-        $editableFormat = preg_replace('/\s+/', ' ', trim(str_replace('S', '', $systemDateFormat))) ?: self::DEFAULT_FORMAT;
+        $editableFormat = self::editableFormat($dateFormat);
 
         $formats = [
             // ' H:i:s' is a hard-coded literal suffix produced by AuditsTable, not time_format.
@@ -109,6 +105,40 @@ class SystemDate
         }
 
         return null;
+    }
+
+    /**
+     * Format a date the way the datepickers show it: the configured date_format without the ordinal 'S'
+     * (bootstrap-datepicker cannot produce it). The inverse of toYmd(), so its output always parses back.
+     *
+     * Used where a stored date is put back into a datepicker field, e.g. selecting an existing user in the
+     * add-user wizards - otherwise that DOB showed as '2000-10-09' next to typed dates like '09/10/2000'.
+     *
+     * @param mixed $date A date object (Cake Date / DateTimeInterface) or a 'Y-m-d' string.
+     * @param string|null $dateFormat PHP date format; defaults to the date_format ConfigItem.
+     * @return string|null Formatted date, or null when empty or not a date.
+     */
+    public static function toDisplay($date, ?string $dateFormat = null): ?string
+    {
+        if (is_string($date)) {
+            $date = trim($date) === '' ? null : self::strict('Y-m-d', substr(trim($date), 0, 10));
+        }
+        if (!is_object($date) || !method_exists($date, 'format')) {
+            return null;
+        }
+        return $date->format(self::editableFormat($dateFormat));
+    }
+
+    /**
+     * The configured date_format as the datepicker emits it: ordinal 'S' removed, whitespace collapsed.
+     */
+    private static function editableFormat(?string $dateFormat): string
+    {
+        if ($dateFormat === null) {
+            $dateFormat = TableRegistry::getTableLocator()->get('Configuration.ConfigItems')->value('date_format');
+        }
+        $systemDateFormat = $dateFormat ?: self::DEFAULT_FORMAT;
+        return preg_replace('/\s+/', ' ', trim(str_replace('S', '', $systemDateFormat))) ?: self::DEFAULT_FORMAT;
     }
 
     /**

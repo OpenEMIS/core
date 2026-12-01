@@ -1764,6 +1764,13 @@ class DirectoriesController extends AppController
         // Read JSON input
         $requestData = $this->getRequestData();
 
+        //POCOR-9947: say why there are no matches, instead of an empty grid that looks like "this person does not
+        //exist" and leads to a duplicate being created. getUserInternalSearch() also matches nobody in this case.
+        if (!empty($requestData['date_of_birth']) && SystemDate::toYmd($requestData['date_of_birth']) === null) {
+            return $this->sendJsonResponse(['message' => __('Invalid date of birth.'), 'data' => [], 'total' => 0])
+                ->withStatus(400);
+        }
+
         // Get the internal search results
         $internalSearchResults = $Directories::getUserInternalSearch($requestData);
 //        Log::debug(__FUNCTION__);

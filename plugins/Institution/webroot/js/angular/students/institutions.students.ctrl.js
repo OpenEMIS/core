@@ -470,6 +470,12 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
                     })
                     .catch(function (error) {
                         console.error(error);
+                        //POCOR-9947: show the server's reason (e.g. "Invalid date of birth.") and end the grid's loading state
+                        if (error && error.data && error.data.message) {
+                            userCtrl.message = error.data.message;
+                            userCtrl.messageClass = 'alert-danger';
+                        }
+                        params.successCallback([], 0);
                         UtilsSvc.isAppendLoader(false);
                     });
             }
@@ -874,7 +880,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
         userCtrl.getClasses();
 
         var formattedDateOfBirth = date_of_birth;
-        userSvc.formatDate(date_of_birth).then(function(formattedDate) {
+        userSvc.formatDate(date_of_birth, true).then(function(formattedDate) {
             formattedDateOfBirth = formattedDate;
         });
 
@@ -961,7 +967,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
         directorySvc.restoreUserData(userCtrl);
         directorySvc.clearSelectionState(userCtrl, {userData: {}, selectedUserID: null});
         if (userCtrl.selectedUserData.date_of_birth) {
-            userSvc.formatDate(userCtrl.selectedUserData.date_of_birth).then(function (d) {
+            userSvc.formatDate(userCtrl.selectedUserData.date_of_birth, true).then(function (d) {
                 userCtrl.selectedUserData.date_of_birth = d;
             });
         }
@@ -983,7 +989,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
             switch (userCtrl.step) {
                 case 'internal_search': {
                     if (userCtrl.selectedUserData.date_of_birth) {
-                        userSvc.formatDate(userCtrl.selectedUserData.date_of_birth).then(function(formattedDate) {
+                        userSvc.formatDate(userCtrl.selectedUserData.date_of_birth, true).then(function(formattedDate) {
                             userCtrl.selectedUserData.date_of_birth = formattedDate;
                         });
                     }
@@ -1869,7 +1875,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
         userCtrl.selectedUserData.gender = {
             name: selectedData.gender
         };
-        userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth;
+        userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth_formatted || selectedData.date_of_birth; //POCOR-9947: configured date format
         userCtrl.selectedUserData.email = selectedData.email;
         userCtrl.selectedUserData.mobile_number = selectedData.mobile_number;
         userCtrl.selectedUserData.contact_type_id = selectedData.contact_type_id; // POCOR-8012-n
@@ -1954,7 +1960,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
                 userCtrl.selectedUserData.gender = {
                     name: selectedData.gender
                 };
-                userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth;
+                userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth_formatted || selectedData.date_of_birth; //POCOR-9947: configured date format
                 userCtrl.selectedUserData.email = selectedData.email;
                 userCtrl.selectedUserData.mobile_number = selectedData.mobile_number;
                 userCtrl.selectedUserData.identity_type_name = selectedData.identity_type;
@@ -2013,7 +2019,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
             userCtrl.selectedUserData.gender = {
                 name: selectedData.gender
             };
-            userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth;
+            userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth_formatted || selectedData.date_of_birth; //POCOR-9947: configured date format
             userCtrl.selectedUserData.email = selectedData.email;
             userCtrl.selectedUserData.mobile_number = selectedData.mobile_number;
             userCtrl.selectedUserData.identity_type_name = selectedData.identity_type;
@@ -2091,6 +2097,10 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
                         {
                             headerName: userCtrl.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -2167,6 +2177,10 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
                         {
                             headerName: userCtrl.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -2243,6 +2257,10 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
                         {
                             headerName: userCtrl.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -2312,6 +2330,10 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
                         {
                             headerName: userCtrl.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
