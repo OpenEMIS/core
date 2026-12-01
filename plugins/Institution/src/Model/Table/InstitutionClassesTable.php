@@ -688,7 +688,7 @@ class InstitutionClassesTable extends ControllerActionTable
         return $ClassStudents->find()
             ->select([$ClassStudents->aliasField('student_id')])
             ->innerJoinWith('Users', function ($q) {
-                return $q->where(['Users.status' => 0]);
+                return $q->where(['Users.status !=' => 1]); //POCOR-9953: same rule as the Edit filter
             })
             ->where([
                 $ClassStudents->aliasField('institution_class_id') => $classId,

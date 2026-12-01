@@ -544,24 +544,22 @@ class UsersMergeCommand extends Command
                         ));
 
                         //POCOR-9953 --start
-                        // Base already holds the identical CURRENT enrolment (same
-                        // institution, grade, period, dates, status). Leaving MERGE's copy
-                        // keeps the inactive account "enrolled", so it is offered for
-                        // class assignment, promotion, etc. Remove that exact duplicate;
-                        // the full row is logged so it can be restored if ever needed.
+                        // Base already holds the identical CURRENT enrolment / class /
+                        // subject row. Leaving MERGE's copy keeps the inactive account
+                        // enrolled and sitting in the class and its subjects. Remove that
+                        // exact duplicate; the full row is logged so it can be restored.
                         $removed = false;
                         if ($this->isDuplicateCurrentEnrolment($conn, $table, $fkCol, $row)) {
-                            $conn->execute(
-                                "DELETE FROM `institution_students` WHERE `id` = :id AND `student_id` = :merge",
-                                ['id' => $row['id'], 'merge' => $mergeId]
-                            );
-                            $removed = true;
-                            Log::write('info', sprintf(
-                                '[UsersMergeCommand] base_id=%d merge_id=%d: removed duplicate CURRENT enrolment: %s',
-                                $baseId,
-                                $mergeId,
-                                json_encode($row)
-                            ));
+                            $removed = $this->deleteMergeRow($conn, $table, $fkCol, $mergeId, $row, $uniqueIndexes);
+                            if ($removed) {
+                                Log::write('info', sprintf(
+                                    '[UsersMergeCommand] base_id=%d merge_id=%d: removed duplicate CURRENT %s row: %s',
+                                    $baseId,
+                                    $mergeId,
+                                    $table,
+                                    json_encode($row)
+                                ));
+                            }
                         }
                         //POCOR-9953 --end
 
@@ -826,13 +824,20 @@ class UsersMergeCommand extends Command
     /** @var int|null|false CURRENT student status id (false = not looked up yet) */
     private $currentStatusId = false;
 
+    /** Placement tables (all carry student_status_id) whose duplicate CURRENT rows are removed. */
+    private const CURRENT_PLACEMENT_TABLES = [
+        'institution_students',
+        'institution_class_students',
+        'institution_subject_students',
+    ];
+
     /**
-     * True when $row is a CURRENT institution_students enrolment owned by MERGE. Only
+     * True when $row is a CURRENT enrolment, class or subject row owned by MERGE. Only
      * called for rows already found to duplicate one of BASE's (wouldCauseDuplicate).
      */
     private function isDuplicateCurrentEnrolment($conn, string $table, string $fkCol, array $row): bool
     {
-        if ($table !== 'institution_students' || $fkCol !== 'student_id' || empty($row['id'])) {
+        if ($fkCol !== 'student_id' || !in_array($table, self::CURRENT_PLACEMENT_TABLES, true)) {
             return false;
         }
         if ($this->currentStatusId === false) {
@@ -843,6 +848,35 @@ class UsersMergeCommand extends Command
         }
         return $this->currentStatusId !== null
             && (int)($row['student_status_id'] ?? 0) === $this->currentStatusId;
+    }
+
+    /**
+     * Delete MERGE's $row using an indexed identifier (resolveIndexedIdentifier), never a
+     * bare `id` (institution_subject_students.id has no index -> full table scan). Always
+     * scoped to $fkCol = MERGE. Deletes nothing and returns false if no index covers $row.
+     */
+    private function deleteMergeRow($conn, string $table, string $fkCol, int $mergeId, array $row, array $uniqueIndexes): bool
+    {
+        $identifierColumns = $this->resolveIndexedIdentifier($row, $uniqueIndexes);
+        if ($identifierColumns === null) {
+            return false;
+        }
+
+        $conditions = ["`$fkCol` = :merge"];
+        $params = ['merge' => $mergeId];
+        foreach ($identifierColumns as $i => $col) {
+            if ($col === $fkCol) {
+                continue;
+            }
+            $conditions[] = "`$col` <=> :k$i";
+            $params["k$i"] = $row[$col];
+        }
+
+        $conn->execute(
+            "DELETE FROM `$table` WHERE " . implode(' AND ', $conditions),
+            $params
+        );
+        return true;
     }
     //POCOR-9953 --end
 
