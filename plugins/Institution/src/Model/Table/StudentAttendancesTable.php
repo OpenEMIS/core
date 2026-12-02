@@ -1426,6 +1426,12 @@ class StudentAttendancesTable extends ControllerActionTable
     public function findEditSavePeriodMarked(Query $query, array $options)
     {
         $p       = $this->normalizeAttendanceParams($options);
+
+        // POCOR-9955: do not mark/reset attendance of a non-editable Academic Period
+        if (!$this->AcademicPeriods->getEditable($p['academic_period_id'])) {
+            return $this->applyReturnFilter($query, $p);
+        }
+
         $MarkedRecords = TableRegistry::getTableLocator()->get('Attendance.StudentAttendanceMarkedRecords');
 //        Log::debug(print_r(['p' => $p], true));
         // 1) Reset only rows that actually need it (to avoid wide locks)

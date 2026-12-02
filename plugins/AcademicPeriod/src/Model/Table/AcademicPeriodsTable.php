@@ -1675,7 +1675,8 @@ class AcademicPeriodsTable extends ControllerActionTable
         return $query
             ->select([
                 $this->aliasField('id'),
-                $this->aliasField('name')
+                $this->aliasField('name'),
+                $this->aliasField('editable') // POCOR-9955: lets the attendance page hide Edit for non-editable periods
             ])
             ->find('years')
             ->matching('InstitutionClasses', function ($q) use ($institutionId) {
