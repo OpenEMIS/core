@@ -864,7 +864,9 @@ class NavigationComponent extends Component
                     'Institutions.ReportCardArchives.view',//POCOR-8898
                     'Institutions.InstitutionStudentsReportCardsArchived',//POCOR-8898
                     'Institutions.InstitutionStudentsReportCardsArchived.index',//POCOR-8898
-                    'Institutions.InstitutionStudentsReportCardsArchived.view'//POCOR-8898
+                    'Institutions.InstitutionStudentsReportCardsArchived.view',//POCOR-8898
+                    'Institutions.ReportCardComments', // POCOR-9956
+                    'Institutions.Comments' // POCOR-9956
                 ],
             ],
             'Institutions.ReportCardGpa.index' => [
@@ -911,17 +913,8 @@ class NavigationComponent extends Component
                 'selected' => ['Institutions.ExaminationResults'],
             ],
 
-            'Institutions.ReportCards' => [
-                'title' => 'Report Cards',
-                'parent' => 'Institutions.Institutions.index',
-                'link' => false,
-            ],
-
-            'Institutions.ReportCardComments.index' => [
-                'title' => 'Comments',
-                'parent' => 'Institutions.ReportCards',
-                'selected' => ['Institutions.ReportCardComments', 'Institutions.Comments'],
-            ],
+            // POCOR-9956: Institutions > Report Cards > Comments navigation removed;
+            // Comments is now a tab under Performance > Report Cards.
 
             'Institutions.Appointment' => [
                 'title' => 'Appointments',
