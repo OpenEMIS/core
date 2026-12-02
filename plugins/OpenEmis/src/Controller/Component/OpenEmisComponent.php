@@ -90,13 +90,15 @@ class OpenEmisComponent extends Component
             'M' => 'M',        // Jan, Feb (short month)
             'F' => 'MM',       // January, February (full month)
             'y' => 'yy',       // 2-digit year
-            'Y' => 'yyyy'      // 4-digit year
+            'Y' => 'yyyy',     // 4-digit year
+            'S' => ''          // POCOR-9947: datepicker has no ordinal token; unmapped it was emitted literally ('9S October 2020')
         ];
 
 // Convert format safely using regex
         $datepickerFormat = preg_replace_callback('/[a-zA-Z]/', function ($matches) use ($phpToDatepickerFormat) {
             return $phpToDatepickerFormat[$matches[0]] ?? $matches[0];
         }, $systemDateFormat);
+        $datepickerFormat = preg_replace('/\s+/', ' ', trim($datepickerFormat)); // POCOR-9947: as HtmlFieldHelper
         $controller->set('datepickerFormat', $datepickerFormat);
         $phpToAngularFormat = [
             'd' => 'dd',
@@ -107,11 +109,13 @@ class OpenEmisComponent extends Component
             'F' => 'MMMM',  // January, February
             'y' => 'yy',
             'Y' => 'yyyy',
+            'S' => '',      // POCOR-9947: no ordinal token in Angular's date filter either
         ];
 
         $angularFormat = preg_replace_callback('/[a-zA-Z]/', function ($matches) use ($phpToAngularFormat) {
             return $phpToAngularFormat[$matches[0]] ?? $matches[0];
         }, $systemDateFormat);
+        $angularFormat = preg_replace('/\s+/', ' ', trim($angularFormat)); // POCOR-9947
         $controller->set('angularFormat', $angularFormat);
         // POCOR-8563 end
         //Retriving the panel width size from session

@@ -3,6 +3,7 @@
 namespace Directory\Model\Table;
 
 use App\Model\Table\ControllerActionTable;
+use App\Utility\SystemDate; //POCOR-9947
 use ArrayObject;
 use Cake\Event\EventInterface;
 use Cake\Http\ServerRequest;
@@ -182,7 +183,15 @@ class DirectoriesTable extends ControllerActionTable
                 $conditions[$securityUsersTable->aliasField('last_name') . ' LIKE'] = $lastName . '%';
             }
             if (!empty($dateOfBirth)) {
-                $conditions[$securityUsersTable->aliasField('date_of_birth')] = date_create($dateOfBirth)->format('Y-m-d');
+                //POCOR-9947: date_create() reads 'a/b/Y' as US m/d/Y, so on a 'd/m/Y' site '09/10/2000'
+                //searched for 10 Sep instead of 9 Oct. Parse in the configured date_format; an unreadable
+                //DOB matches nobody rather than silently dropping the filter.
+                $parsedDateOfBirth = SystemDate::toYmd((string)$dateOfBirth);
+                if ($parsedDateOfBirth !== null) {
+                    $conditions[$securityUsersTable->aliasField('date_of_birth')] = $parsedDateOfBirth;
+                } else {
+                    $conditions[] = '1 = 0';
+                }
             }
         }
 
@@ -495,7 +504,11 @@ class DirectoriesTable extends ControllerActionTable
             'third_name' => $thirdName,
             'last_name' => $lastName,
             'name' => $name,
-            'date_of_birth' => $securityUser['date_of_birth']->format('Y-m-d'),
+            //POCOR-9947: legacy '0000-00-00' DOBs load as null - ->format() on null failed the whole search with a 500
+            'date_of_birth' => !empty($securityUser['date_of_birth']) ? $securityUser['date_of_birth']->format('Y-m-d') : null,
+            //POCOR-9947: same DOB in the configured date_format, for the search grid and for the DOB the add-user
+            //wizards copy into the form when a row is selected (was shown as Y-m-d next to typed d/m/Y dates)
+            'date_of_birth_formatted' => SystemDate::toDisplay($securityUser['date_of_birth']),
             'gender_id' => $securityUser['gender_id'],
             'gender' => $securityUser['Genders_name'] ? __($securityUser['Genders_name']) : null,
             'gender_name' => $securityUser['Genders_name'] ? __($securityUser['Genders_name']) : null,
