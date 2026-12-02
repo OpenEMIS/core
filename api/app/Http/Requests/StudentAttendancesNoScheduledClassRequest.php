@@ -7,6 +7,7 @@ use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Validation\ValidationException;
+use Illuminate\Validation\Rule;
 
 class StudentAttendancesNoScheduledClassRequest extends FormRequest
 {
@@ -31,13 +32,26 @@ class StudentAttendancesNoScheduledClassRequest extends FormRequest
             'institution_id' => 'required',
             'institution_class_id' => 'required',
             'education_grade_id' => 'required',
-            'academic_period_id' => 'required',
+            // POCOR-9955: attendance of a non-editable Academic Period cannot be changed
+            'academic_period_id' => ['required', Rule::exists('academic_periods', 'id')->where('editable', 1)],
             'day_id' => 'required',
             'attendance_period_id' => 'required',
             'subject_id' => 'required',
         ];
     }
 
+
+    /**
+     * POCOR-9955
+     *
+     * @return array
+     */
+    public function messages()
+    {
+        return [
+            'academic_period_id.exists' => 'Academic Period is invalid or not editable.',
+        ];
+    }
 
     /**
      * @param Validator $validator

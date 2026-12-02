@@ -19,6 +19,23 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
     const MARKED = 1;
     const PARTIAL_MARKED = 2;
     const DAY_COLUMN_PREFIX = 'day_';
+
+    // POCOR-9955: per-request cache of academic_period_id => editable, so bulk saves
+    // (eg import) do not look up the same period once per row
+    private array $editablePeriodCache = [];
+
+    /**
+     * POCOR-9955: (int) id so a missing value resolves to "not editable" instead of
+     * get(null) throwing InvalidPrimaryKeyException
+     */
+    private function isAcademicPeriodEditable(int $academicPeriodId): bool
+    {
+        if (!array_key_exists($academicPeriodId, $this->editablePeriodCache)) {
+            $this->editablePeriodCache[$academicPeriodId] = (bool)$this->AcademicPeriods->getEditable($academicPeriodId);
+        }
+        return $this->editablePeriodCache[$academicPeriodId];
+    }
+
     public function initialize(array $config): void
     {
         $this->setTable('student_attendance_marked_records');
@@ -37,7 +54,7 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
     public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         // POCOR-9955: block marking attendance (incl. direct REST add/edit) in a non-editable Academic Period
-        if (!$this->AcademicPeriods->getEditable((int)$entity->academic_period_id)) {
+        if (!$this->isAcademicPeriodEditable((int)$entity->academic_period_id)) {
             $entity->setError('academic_period_id', __('Academic Period is not editable'));
             $event->stopPropagation();
             return false;
@@ -369,7 +386,7 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
 
         // POCOR-9955: no toggling of No Scheduled Class in a non-editable Academic Period;
         // return the current state unchanged so the page simply reloads it
-        if (!$this->AcademicPeriods->getEditable((int)$academicPeriodId)) { // (int): get(null/'') would throw InvalidPrimaryKeyException
+        if (!$this->isAcademicPeriodEditable((int)$academicPeriodId)) {
             $storedPeriod    = ($subjectId > 0) ? 0 : (int)$period;
             $storedSubjectId = ($subjectId > 0) ? $subjectId : 0;
             return $this->find()->where([
