@@ -90,6 +90,69 @@ class ReportCardSubjectsTable extends ControllerActionTable
                 ->order([$this->EducationSubjects->aliasField('order')]);
     }
 
+    /**
+     * POCOR-9903: subject x assessment period pairs shown as mark columns on
+     * Institutions > Report Cards > Comments (Principal, Homeroom Teacher and Subject tabs).
+     *
+     * Columns are the report card's subjects that are assessed in the grade's assessment,
+     * crossed with that assessment's periods. Only periods that fall inside the report card
+     * start/end dates are returned - the same rule report card generation uses
+     * (CustomExcel ReportCardsTable::onExcelTemplateInitialiseAssessmentPeriods).
+     */
+    public function findAssessmentPeriodColumns(Query $query, array $options)
+    {
+        $reportCardId = $options['report_card_id'] ?? 0;
+        $ReportCards = TableRegistry::getTableLocator()->get('ReportCard.ReportCards');
+        $reportCard = $ReportCards->find()
+            ->select(['academic_period_id', 'education_grade_id', 'start_date', 'end_date'])
+            ->where([$ReportCards->aliasField('id') => $reportCardId])
+            ->enableHydration(false)
+            ->first();
+
+        // Same assessment lookup as InstitutionClassStudentsTable::findReportCardComments
+        $assessmentId = 0;
+        if (!empty($reportCard)) {
+            $assessment = TableRegistry::getTableLocator()->get('Assessment.Assessments')->find()
+                ->select(['id'])
+                ->where([
+                    'academic_period_id' => $reportCard['academic_period_id'],
+                    'education_grade_id' => $reportCard['education_grade_id'],
+                ])
+                ->enableHydration(false)
+                ->first();
+            $assessmentId = $assessment['id'] ?? 0;
+        }
+
+        $periodJoin = [
+            'AssessmentPeriods.assessment_id' => $assessmentId,
+        ];
+        if (!empty($reportCard) && !empty($reportCard['start_date']) && !empty($reportCard['end_date'])) {
+            // assessment_periods is a raw-table join (no type map), so bind plain Y-m-d strings
+            $periodJoin['AssessmentPeriods.start_date >='] = $reportCard['start_date']->format('Y-m-d');
+            $periodJoin['AssessmentPeriods.end_date <='] = $reportCard['end_date']->format('Y-m-d');
+        }
+
+        return $query
+            ->select([
+                'education_subject_id' => $this->aliasField('education_subject_id'),
+                'subject_name' => $this->EducationSubjects->aliasField('name'),
+                'assessment_period_id' => 'AssessmentPeriods.id',
+                'assessment_period_name' => 'AssessmentPeriods.name',
+            ])
+            ->innerJoinWith('EducationSubjects')
+            ->innerJoin(['AssessmentItems' => 'assessment_items'], [
+                'AssessmentItems.assessment_id' => $assessmentId,
+                'AssessmentItems.education_subject_id = ' . $this->aliasField('education_subject_id'),
+            ])
+            ->innerJoin(['AssessmentPeriods' => 'assessment_periods'], $periodJoin)
+            ->where([$this->aliasField('report_card_id') => $reportCardId])
+            ->order([
+                $this->EducationSubjects->aliasField('order'),
+                'AssessmentPeriods.start_date',
+                'AssessmentPeriods.id',
+            ]);
+    }
+
     // POCOR-7538: true when one of the user's roles in the class's institution has the
     // "Access All Subjects" flag or Report Cards > All Comments view.
     private function canSeeAllCommentSubjects($staffId, $classId)

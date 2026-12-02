@@ -1509,6 +1509,97 @@ class InstitutionClassStudentsTable extends AppTable
                     });
                 });
         }
+
+        // POCOR-9903: result of each subject for each assessment period, for the mark
+        // columns on the Principal / Homeroom Teacher / Subject tabs. No weighting or
+        // calculation - results are read as entered and shown as on the Assessments page:
+        // MARKS "58.00", GRADES "<code> - <name>" (name only when no code), DURATION "mm : ss".
+        // Result type comes from assessment_items_grading_types per subject + period (default MARKS).
+        // Keyed "<education_subject_id>_<assessment_period_id>". Fetched once per page of students.
+        $markSubjectId = ($type == 'TEACHER') ? $educationSubjectId : null;
+        // Chained after the type formatters above, so it receives their collection, not a ResultSet.
+        $query->formatResults(function (\Cake\Collection\CollectionInterface $results) use ($AssessmentItemResults, $assessment_id, $classId, $markSubjectId) {
+            $studentIds = $results->extract('student_id')->toList();
+            $marksByStudent = [];
+            if (!empty($studentIds) && !empty($assessment_id)) {
+                // result type per "<subject>_<period>"
+                $resultTypes = [];
+                $gradingTypeRows = self::getDynamicTableInstance('Assessment.AssessmentItemsGradingTypes')->find()
+                    ->select([
+                        'education_subject_id' => 'AssessmentItemsGradingTypes.education_subject_id',
+                        'assessment_period_id' => 'AssessmentItemsGradingTypes.assessment_period_id',
+                        'result_type' => 'AssessmentGradingTypes.result_type',
+                    ])
+                    ->innerJoin(['AssessmentGradingTypes' => 'assessment_grading_types'], [
+                        'AssessmentGradingTypes.id = AssessmentItemsGradingTypes.assessment_grading_type_id',
+                    ])
+                    ->where(['AssessmentItemsGradingTypes.assessment_id' => $assessment_id])
+                    ->enableHydration(false)
+                    ->all();
+                foreach ($gradingTypeRows as $gradingTypeRow) {
+                    $resultTypes[$gradingTypeRow['education_subject_id'] . '_' . $gradingTypeRow['assessment_period_id']] = $gradingTypeRow['result_type'];
+                }
+
+                $conditions = [
+                    $AssessmentItemResults->aliasField('student_id IN') => $studentIds,
+                    $AssessmentItemResults->aliasField('assessment_id') => $assessment_id,
+                    $AssessmentItemResults->aliasField('institution_classes_id') => $classId,
+                    'OR' => [
+                        $AssessmentItemResults->aliasField('marks IS NOT NULL'),
+                        $AssessmentItemResults->aliasField('assessment_grading_option_id IS NOT NULL'),
+                    ],
+                ];
+                if (!empty($markSubjectId)) {
+                    $conditions[$AssessmentItemResults->aliasField('education_subject_id')] = $markSubjectId;
+                }
+                $markRows = $AssessmentItemResults->find()
+                    ->select([
+                        'student_id' => $AssessmentItemResults->aliasField('student_id'),
+                        'education_subject_id' => $AssessmentItemResults->aliasField('education_subject_id'),
+                        'assessment_period_id' => $AssessmentItemResults->aliasField('assessment_period_id'),
+                        'marks' => $AssessmentItemResults->aliasField('marks'),
+                        'grading_option_code' => 'GradingOptions.code',
+                        'grading_option_name' => 'GradingOptions.name',
+                    ])
+                    ->leftJoin(['GradingOptions' => 'assessment_grading_options'], [
+                        'GradingOptions.id = ' . $AssessmentItemResults->aliasField('assessment_grading_option_id'),
+                    ])
+                    ->where($conditions)
+                    ->enableHydration(false)
+                    ->all();
+                foreach ($markRows as $mark) {
+                    $key = $mark['education_subject_id'] . '_' . $mark['assessment_period_id'];
+                    $resultType = $resultTypes[$key] ?? 'MARKS';
+                    $display = '';
+                    if ($resultType == 'GRADES') {
+                        // Assessments page shows a grade only when no mark is stored
+                        if ($mark['marks'] === null && $mark['grading_option_name'] !== null) {
+                            $display = $mark['grading_option_name'];
+                            if (strlen((string)$mark['grading_option_code']) > 0) {
+                                $display = $mark['grading_option_code'] . ' - ' . $display;
+                            }
+                        }
+                    } elseif ($resultType == 'DURATION') {
+                        if (is_numeric($mark['marks'])) {
+                            // stored as minutes.seconds, e.g. 3.20 -> "3 : 20"
+                            $display = str_replace('.', ' : ', (string)$mark['marks']);
+                        }
+                    } elseif (is_numeric($mark['marks'])) {
+                        $display = number_format((float)$mark['marks'], 2);
+                    }
+                    if ($display !== '') {
+                        $marksByStudent[$mark['student_id']][$key] = $display;
+                    }
+                }
+            }
+
+            return $results->map(function ($row) use ($marksByStudent) {
+                // (object) so an empty set serialises as {} rather than []
+                $row->assessment_period_marks = (object)($marksByStudent[$row->student_id] ?? []);
+                return $row;
+            });
+        });
+
         return $query;
     }
 
