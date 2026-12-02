@@ -564,6 +564,15 @@ class InstitutionClassesTable extends ControllerActionTable
     public function beforeMarshal(EventInterface $event, ArrayObject $data, ArrayObject $options)
     {
         if ($data->offsetExists('classStudents') && empty($data['classStudents'])) { //only utilize save by association when class student empty.
+            //POCOR-9953 --start
+            // Inactive accounts are hidden on Edit in the current period, so an empty list
+            // does not mean "remove them". Let syncClassStudents() remove only the visible ones.
+            if (!empty($data['id']) && !empty($this->getHiddenInactiveStudentIds($data['id']))) {
+                $data['total_male_students'] = 0;
+                $data['total_female_students'] = 0;
+                return;
+            }
+            //POCOR-9953 --end
             $data['class_students'] = [];
             $data['total_male_students'] = 0;
             $data['total_female_students'] = 0;
@@ -596,7 +605,10 @@ class InstitutionClassesTable extends ControllerActionTable
 
     private function syncClassStudents(Entity $entity, ArrayObject $options): void
     {
-        if (empty($entity->classStudents)) {
+        //POCOR-9953: inactive accounts hidden on Edit (current period) are kept as they are
+        $hiddenInactiveIds = $entity->isNew() ? [] : $this->getHiddenInactiveStudentIds($entity->id);
+
+        if (empty($entity->classStudents) && empty($hiddenInactiveIds)) { //POCOR-9953
             // Handle bulk unassignment
             $SubjectStudents = TableRegistry::get('Institution.InstitutionSubjectStudents');
             $SubjectStudents->deleteAll([$SubjectStudents->aliasField('institution_class_id') => $entity->id]);
@@ -607,7 +619,7 @@ class InstitutionClassesTable extends ControllerActionTable
         $SubjectStudents = TableRegistry::get('Institution.InstitutionSubjectStudents');
         $newStudents = [];
 
-        foreach ($entity->classStudents as $encoded) {
+        foreach ((array)$entity->classStudents as $encoded) { //POCOR-9953: may be empty now
             $student = json_decode($this->urlsafeB64Decode($encoded), true);
             $newStudents[$student['student_id']] = $student;
         }
@@ -621,6 +633,10 @@ class InstitutionClassesTable extends ControllerActionTable
             ->toArray();
 
         foreach ($existing as $record) {
+            if (in_array($record->student_id, $hiddenInactiveIds)) { //POCOR-9953: not shown on Edit, keep
+                unset($newStudents[$record->student_id]);
+                continue;
+            }
             if (!isset($newStudents[$record->student_id])) {
                 $ClassStudents->delete($record);
                 $SubjectStudents->deleteAll([
@@ -645,6 +661,44 @@ class InstitutionClassesTable extends ControllerActionTable
     }
 
 
+
+    //POCOR-9953 --start
+    /** Ids of the current academic period(s). */
+    private function getCurrentAcademicPeriodIds(): array
+    {
+        return $this->AcademicPeriods->find()
+            ->select(['id'])
+            ->where([$this->AcademicPeriods->aliasField('current') => 1])
+            ->all()
+            ->extract('id')
+            ->toList();
+    }
+
+    /**
+     * Students of $classId that Classes > Edit does not show: inactive accounts
+     * (e.g. merged duplicates) in a current-period class.
+     */
+    private function getHiddenInactiveStudentIds($classId): array
+    {
+        $currentPeriodIds = $this->getCurrentAcademicPeriodIds();
+        if (empty($classId) || empty($currentPeriodIds)) {
+            return [];
+        }
+        $ClassStudents = $this->ClassStudents;
+        return $ClassStudents->find()
+            ->select([$ClassStudents->aliasField('student_id')])
+            ->innerJoinWith('Users', function ($q) {
+                return $q->where(['Users.status !=' => 1]); //POCOR-9953: same rule as the Edit filter
+            })
+            ->where([
+                $ClassStudents->aliasField('institution_class_id') => $classId,
+                $ClassStudents->aliasField('academic_period_id IN') => $currentPeriodIds,
+            ])
+            ->all()
+            ->extract('student_id')
+            ->toList();
+    }
+    //POCOR-9953 --end
 
     // POCOR-8538 start
     private static function saveCustomFields($customFields, $classId, $createdUserId): array
@@ -978,11 +1032,23 @@ class InstitutionClassesTable extends ControllerActionTable
     {
         // POCOR-2547 sort list of staff and student by name
         // move the contain from institution.class.student.ctrl.js since its using finder method
+        //POCOR-9953: hide inactive (e.g. merged) accounts in the current academic period;
+        // syncClassStudents() keeps them on save so they are not removed silently.
+        $currentPeriodIds = $this->getCurrentAcademicPeriodIds();
         return $query
             ->find('translateItem')
             ->contain([
                 'ClassStudents' => [
-                    'sort' => ['Users.first_name', 'Users.last_name']
+                    'sort' => ['Users.first_name', 'Users.last_name'],
+                    'queryBuilder' => function ($q) use ($currentPeriodIds) {
+                        if (empty($currentPeriodIds)) {
+                            return $q;
+                        }
+                        return $q->where(['OR' => [
+                            'Users.status' => 1,
+                            'ClassStudents.academic_period_id NOT IN' => $currentPeriodIds,
+                        ]]);
+                    }
                 ],
                 'ClassStudents.StudentStatuses' => function ($q) {
                     // return $q->where([('StudentStatuses.code NOT IN ') => ['TRANSFERRED', 'WITHDRAWN']]);
@@ -1259,6 +1325,20 @@ class InstitutionClassesTable extends ControllerActionTable
 
         $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $configureStudentName = $ConfigItems->value("configure_student_name");
+
+        //POCOR-9953 --start
+        // Current academic year only: hide students whose account is inactive (e.g. a
+        // merged duplicate), matching the Students list (POCOR-9410) and the class
+        // totals (POCOR-9908). Past years keep showing them so history is unchanged.
+        // Display only - the class rows themselves are not touched.
+        if ($entity->has('academic_period') && (int)$entity->academic_period->current === 1) {
+            foreach ($entity->class_students as $key => $value) {
+                if (!empty($value->user) && (int)$value->user->status !== 1) {
+                    unset($entity->class_students[$key]);
+                }
+            }
+        }
+        //POCOR-9953 --end
 
         foreach ($entity->class_students as $key => $value) {
             if (!empty($value->education_grade)) { //grade filter
@@ -1844,6 +1924,7 @@ class InstitutionClassesTable extends ControllerActionTable
                 $students->aliasField('student_status_id') => $enrolled,
                 $students->aliasField('education_grade_id') . ' IN' => $classGrades,
                 $students->aliasField('academic_period_id')  => $academicPeriodId,
+                'Users.status' => 1, //POCOR-9953: inactive (e.g. merged) accounts cannot be assigned to a class
                 'ClassStudents.id IS NULL' //dont have class assigned
             ])
             ->order([

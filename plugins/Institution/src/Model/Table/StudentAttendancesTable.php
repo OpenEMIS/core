@@ -1834,7 +1834,18 @@ SQL;
                 $InstitutionStudents->aliasField('education_grade_id') => $educationGradeId,
                 $InstitutionStudents->aliasField('student_status_id') => 1, //POCOR-7895
                 //                $Statuses->aliasField('code NOT IN') => ['WITHDRAWN'],
-            ])->group([
+            ]);
+
+        //POCOR-9953 --start
+        // Current academic year only: skip students whose account is inactive (e.g. a
+        // merged duplicate), matching the Students list (POCOR-9410). Past years unchanged.
+        $AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
+        if ($AcademicPeriods->exists(['id' => $academicPeriodId, 'current' => 1])) {
+            $query->where([$Users->aliasField('status') => 1]);
+        }
+        //POCOR-9953 --end
+
+        $query->group([
                 $Users->aliasField('id')
             ])
             ->orderAsc(

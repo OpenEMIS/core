@@ -425,6 +425,10 @@ class InstitutionSubjectStudentsTable extends AppTable
 
         if(!$archive){
             $where[$this->StudentStatuses->aliasField('code NOT IN ')] = ['TRANSFERRED', 'WITHDRAWN', 'REPEATED'];
+            //POCOR-9953: current academic year only - skip inactive (e.g. merged duplicate) accounts
+            if ($this->AcademicPeriods->exists(['id' => $academic_period_id, 'current' => 1])) {
+                $where['Users.status'] = 1;
+            }
         }
         $query = $this->getBasicAssessmentQuery($query, $where, $assessment_id);
         $query = $this->getBasicAssessmentStatusesQuery($query);
@@ -782,6 +786,11 @@ class InstitutionSubjectStudentsTable extends AppTable
                 $Users->aliasField('first_name'), $Users->aliasField('last_name')
             ])
             ->autoFields(true);
+
+        //POCOR-9953: current academic year only - skip inactive (e.g. merged duplicate) accounts
+        if ($this->AcademicPeriods->exists(['id' => $academicPeriodId, 'current' => 1])) {
+            $query->where([$Users->aliasField('status') => 1]);
+        }
 
         return $query;
     }
