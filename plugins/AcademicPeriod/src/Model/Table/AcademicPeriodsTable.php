@@ -304,6 +304,11 @@ class AcademicPeriodsTable extends ControllerActionTable
             $entity->old_end_year = $acedmicPeriodData->end_year;
         }
         //POCOR-5917 ends
+        //POCOR-9954: only a top-level period (Year) can be current. The form hides the field for
+        //lower levels (Term, Semester, ...); this also blocks it for any other save path.
+        if (!$this->isTopLevelPeriod($entity)) {
+            $entity->current = 0;
+        }
         if ($entity->current == 1) {
             $entity->editable = 1;
             $entity->visible = 1;
@@ -491,6 +496,7 @@ class AcademicPeriodsTable extends ControllerActionTable
         $connection = $this->getConnection();
         $connection->getDriver()->enableAutoQuoting();
         $this->request->getData($this->getAlias())['current'] = $entity->current;
+        $this->editingTopLevelPeriod = $this->isTopLevelPeriod($entity); //POCOR-9954
         $this->field('visible');
 
         // set academic_period_level_id to not editable to prevent any classes/subjects to not in Year level
@@ -642,10 +648,57 @@ class AcademicPeriodsTable extends ControllerActionTable
 
     public function onUpdateFieldCurrent(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
+        //POCOR-9954: Current can only be set on a Year - hide it for any lower level
+        if (in_array($action, ['add', 'edit']) && !$this->isFormForTopLevelPeriod($action)) {
+            $attr['type'] = 'hidden';
+            $attr['value'] = 0;
+            $attr['attr']['value'] = 0;
+            return $attr;
+        }
+
         $attr['options'] = $this->getSelectOptions('general.yesno');
         $attr['onChangeReload'] = 'changeCurrent';
 
         return $attr;
+    }
+
+    /**
+     * POCOR-9954: whether the period being added/edited is at the top level (Year).
+     * Edit: the record's own level (the level is read-only on edit).
+     * Add: the level options only offer levels below the parent's level (see
+     * onUpdateFieldAcademicPeriodLevelId), so under a Year or lower the new period is never a Year;
+     * under the root ("All Data", which has no level) it is a Year.
+     */
+    private function isFormForTopLevelPeriod($action)
+    {
+        if ($action == 'edit') {
+            // set in editAfterAction, which runs before afterAction builds the 'current' field;
+            // unknown record => keep the old behaviour (beforeSave still enforces the rule)
+            return $this->editingTopLevelPeriod !== null ? $this->editingTopLevelPeriod : true;
+        }
+
+        $parentId = $this->request->getQuery('parent');
+        if (empty($parentId)) {
+            return true;
+        }
+        $parent = $this->find()
+            ->select([$this->aliasField('academic_period_level_id')])
+            ->where([$this->aliasField('id') => $parentId])
+            ->first();
+        // parent has a real level (Year or lower) => the child is below Year
+        return empty($parent) || !$this->Levels->exists([$this->Levels->aliasField('id') => $parent->academic_period_level_id]);
+    }
+
+    /**
+     * POCOR-9954: true when the period is at the top level (Year), or when no levels are configured.
+     */
+    public function isTopLevelPeriod($entity)
+    {
+        $topLevelId = $this->getTopLevelId();
+        if (!$topLevelId || !isset($entity->academic_period_level_id)) {
+            return true;
+        }
+        return $entity->academic_period_level_id == $topLevelId;
     }
 
     public function onUpdateFieldCopyDataFrom(EventInterface $event, array $attr, $action, ServerRequest $request)
@@ -1208,6 +1261,9 @@ class AcademicPeriodsTable extends ControllerActionTable
      * because getCurrent() is called from hundreds of places, often several times per request.
      */
     private $topLevelId = null;
+
+    /** POCOR-9954: whether the record on the edit form is a Year (null = not on an edit form) */
+    private $editingTopLevelPeriod = null;
 
     private function getTopLevelId()
     {

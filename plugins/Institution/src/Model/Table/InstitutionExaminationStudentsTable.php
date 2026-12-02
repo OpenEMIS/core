@@ -534,6 +534,9 @@ class InstitutionExaminationStudentsTable extends ControllerActionTable
         if ($action == 'add') {
             $selectedAcademicPeriod = $this->AcademicPeriods->getCurrent();
 
+            //POCOR-9954: examinations exist only per Year - list Years only
+            $attr['type'] = 'select';
+            $attr['options'] = $this->AcademicPeriods->getYearList();
             $attr['default'] = $selectedAcademicPeriod;
             $attr['onChangeReload'] = 'changeAcademicPeriodId';
         }
