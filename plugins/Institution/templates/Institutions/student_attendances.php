@@ -11,7 +11,7 @@ $this->start('toolbar');
 <?php endif; ?>
 
 <?php if ($_import) : ?>
-    <a href="<?= $importUrl ?>" ng-show="$ctrl.action == 'view'">
+    <a href="<?= $importUrl ?>" ng-show="$ctrl.action == 'view' && $ctrl.isAcademicPeriodEditable()"><?php //POCOR-9955 ?>
         <button class="btn btn-xs btn-default" data-toggle="tooltip" data-placement="bottom" data-container="body" title="<?= __('Import Absences') ?>">
             <i class="fa kd-import"></i>
         </button>
