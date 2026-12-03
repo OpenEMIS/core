@@ -18,7 +18,11 @@ use Cake\ORM\TableRegistry;
  */
 class ApplicationTimezone
 {
-    public const CACHE_KEY = 'display_timezone_identifier';
+    //POCOR-9929: new key (was 'display_timezone_identifier'). The old entry holds the already
+    // converted value, e.g. "UTC" for US/Eastern, and lives +1 year in tmp/cache/persistent,
+    // so servers that keep that folder across a deploy would otherwise never pick up the fix.
+    // The cache now stores the raw config value; it is converted after reading.
+    public const CACHE_KEY = 'display_timezone_identifier_v2';
 
     public const CACHE_CONFIG = 'app_config';
 
@@ -47,7 +51,7 @@ class ApplicationTimezone
                 ? (string)$row->value
                 : (string)(Configure::read('App.displayTimezoneFallback') ?? 'UTC');
             $tz = self::normalizeTimezoneIdentifier($raw);
-            Cache::write(self::CACHE_KEY, $tz, self::CACHE_CONFIG);
+            Cache::write(self::CACHE_KEY, $raw, self::CACHE_CONFIG);
             Configure::write('App.displayTimezone', $tz);
         } catch (\Throwable $e) {
             $fallback = self::normalizeTimezoneIdentifier(
