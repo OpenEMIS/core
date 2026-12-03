@@ -30,7 +30,8 @@ class ProcessWebhookQueue extends Command
     protected $signature = 'webhooks:process
                             {--limit=100 : Maximum webhooks to process per batch}
                             {--once : Process one batch and exit}
-                            {--max-retries=3 : Maximum retry attempts}';
+                            {--max-retries=3 : Maximum retry attempts}
+                            {--report-skip : Exit with code 3 (not 0) when another processor is already running}';
 
     protected $description = 'POCOR-9257: Process pending webhooks from queue';
 
@@ -42,10 +43,14 @@ class ProcessWebhookQueue extends Command
     const STATUS_SENT = 2;
     const STATUS_FAILED = -1;
 
-    //POCOR-9930: printed when another processor holds the lock. The CakePHP Process Queue button
-    // (plugins/Alert/src/Controller/WebhookController.php::processQueue) looks for this text in the
-    // command output; the two apps cannot share a constant, so change both together.
+    //POCOR-9930: printed when another processor holds the lock (for people reading the output only)
     const ALREADY_RUNNING_MESSAGE = 'Another webhook queue processor is already running; skipped.';
+
+    //POCOR-9930: exit code for "skipped, another processor holds the lock", returned only with
+    // --report-skip. The CakePHP Process Queue button (Alert\Controller\WebhookController::processQueue)
+    // passes that option and checks this code, so it never depends on the message text. The scheduler
+    // does not pass it and still gets 0, so a skipped run is not logged as a failure.
+    const EXIT_ALREADY_RUNNING = 3;
 
     //POCOR-9930: a PROCESSING claim older than this belongs to a process that died mid-send.
     // Must be well above the longest possible send (connect 10s + timeout 30s).
@@ -54,7 +59,7 @@ class ProcessWebhookQueue extends Command
     public function __construct()
     {
         parent::__construct();
-        $this->sender = new WebhookSender();
+        $this->sender = app(WebhookSender::class); //POCOR-9930: resolved from the container so tests can fake it
     }
 
     public function handle(): int
@@ -79,7 +84,7 @@ class ProcessWebhookQueue extends Command
         }
         if (!$acquired) {
             $this->line(self::ALREADY_RUNNING_MESSAGE);
-            return self::SUCCESS;
+            return $this->option('report-skip') ? self::EXIT_ALREADY_RUNNING : self::SUCCESS;
         }
 
         try {
