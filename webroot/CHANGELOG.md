@@ -1,3 +1,16 @@
+### 5.29.0 - 2026-12-03
+- Implemented: Develop changes to Institutions > Report Cards > Comments > Homeroom teacher tab to show Mark for individual subjects for each assessment period
+- Implemented: Develop changes to infrastructure reports
+- Implemented: Institutions > Performances > Report Cards : Move Comments tab to Report Cards navigation
+- Bug Fixed: Institution > Students > Add: When we enter a student's DOB (e.g., 09/10/2020) and save the record, the system automatically changes the date to 10/09/2020 once saved.
+- Bug Fixed: Institution > Dashboard > Attendance : A grade that does not exist for the Institution is seen in the Institution Dashboard & The attendance count is not matching what is displayed in the Institution Dashboard.
+- Bug Fixed: Administration > Security > Roles > Permissions : Introduce an Execute function for the Institutions > Students > Academic > Absences tab
+- Bug Fixed: Administration > System Setup > Academic Periods: Setting a second-level period (e.g. Term) as Current makes Academic Period dropdowns across modules default to the term, hiding year-level data
+- Bug Fixed: Webhook queue repeatedly sends completed jobs and jobs that have exhausted retries
+- Bug Fixed: Concurrent webhook processors can send the same queued job multiple times
+- Bug Fixed: Directory > Merge : Duplicate Student Accounts Still Appearing in Attendance and Gradebooks
+- Bug Fixed: Institutions > Attendances > Students : Attendances are still editable even though Academic Period is set to not editable
+
 ### 5.28.1 - 2026-11-26
 - Bug Fixed: the same user goes to the workbench the latest request shows up. 
 - Bug Fixed: Core>Administration>>Assessments:User is not able to see the drop down values
