@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Console\Commands\ProcessWebhookQueue;
 use App\Services\WebhookSender;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
@@ -14,6 +15,15 @@ use Tests\TestCase;
  *
  * No real HTTP call is made: WebhookSender is replaced by a fake that records each send.
  * Every test runs inside a transaction that is rolled back.
+ *
+ * Requires MySQL (GET_LOCK, LEAST); skipped on any other driver. Run it against a dedicated
+ * local test database, never a shared dev/RDS database: test_skipped_run_exit_code takes the
+ * same processor lock the live scheduler uses for that database. For example:
+ *   DB_DATABASE=openemis_test php vendor/bin/phpunit --group mysql
+ * (if bootstrap/cache/config.php exists, run "php artisan config:clear" first, or the
+ * cached DB settings are used instead of DB_DATABASE)
+ *
+ * @group mysql
  */
 class ProcessWebhookQueueTest extends TestCase
 {
@@ -25,13 +35,17 @@ class ProcessWebhookQueueTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        if (DB::connection()->getDriverName() !== 'mysql') {
+            $this->markTestSkipped('POCOR-9930: needs MySQL (GET_LOCK, LEAST).');
+        }
         $this->sender = $this->fakeSender();
         $this->app->instance(WebhookSender::class, $this->sender);
     }
 
     /**
      * Two processors read the same pending row; both try to claim and send it.
-     * Only the first claim may succeed, so the endpoint receives the job once.
+     * The second claim is made while the first send is still in flight (row is PROCESSING),
+     * which is the real race: it must be refused, so the endpoint receives the job once.
      */
     public function test_second_claim_on_the_same_row_is_skipped(): void
     {
@@ -40,9 +54,26 @@ class ProcessWebhookQueueTest extends TestCase
 
         $command = $this->app->make(ProcessWebhookQueue::class);
 
-        $this->assertTrue($this->callPrivate($command, 'processSingleWebhook', [$rowSeenByBoth, 3]));
-        $this->assertFalse($this->callPrivate($command, 'processSingleWebhook', [$rowSeenByBoth, 3]));
+        $secondClaim = null;
+        $statusDuringSecondClaim = null;
+        $this->sender->duringSend = function () use ($command, $rowSeenByBoth, $id, &$secondClaim, &$statusDuringSecondClaim) {
+            $this->sender->duringSend = null; // run once
+            $statusDuringSecondClaim = (int) $this->row($id)->status;
+            // The other processor claims a few seconds later. Without this both claims write the
+            // same values in the same second, and MySQL reports 0 changed rows whether or not the
+            // claim is guarded, so the test could not catch a missing guard.
+            Carbon::setTestNow(now()->addSeconds(5));
+            $secondClaim = $this->callPrivate($command, 'processSingleWebhook', [$rowSeenByBoth, 3]);
+        };
 
+        try {
+            $this->assertTrue($this->callPrivate($command, 'processSingleWebhook', [$rowSeenByBoth, 3]));
+        } finally {
+            Carbon::setTestNow();
+        }
+
+        $this->assertSame(ProcessWebhookQueue::STATUS_PROCESSING, $statusDuringSecondClaim, 'Second claim must race against an in-flight claim');
+        $this->assertFalse($secondClaim, 'A PROCESSING claim must block a second claim');
         $this->assertSame([$id], $this->sender->sentIds, 'The job must be sent exactly once');
         $this->assertSame(ProcessWebhookQueue::STATUS_SENT, (int) $this->row($id)->status);
         $this->assertSame(1, DB::table('webhook_logs')->where('webhook_queue_id', $id)->count());
