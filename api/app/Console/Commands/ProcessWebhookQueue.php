@@ -90,13 +90,26 @@ class ProcessWebhookQueue extends Command
 
         // Fetch pending webhooks (with retry logic)
         // Log::debug("[ProcessWebhookQueue] Querying webhook_queue for pending webhooks...");
-        $webhooks = DB::table('webhook_queue')
+        //POCOR-9929: the next_retry_at OR condition must be grouped. Previously the
+        // ungrouped orWhere() produced "... AND next_retry_at IS NULL OR next_retry_at <= NOW()",
+        // so any row with a past next_retry_at (including SENT and FAILED rows) was selected
+        // regardless of status/retry_count, and the same oldest batch was re-sent every run.
+        $now = now();
+
+        //POCOR-9929: pending rows that already reached their retry limit are finalised as FAILED
+        // (and their retry schedule cleared) so they are excluded for good and visible in Webhook Failures.
+        DB::table('webhook_queue')
             ->where('status', self::STATUS_PENDING)
-            ->where('retry_count', '<', $maxRetries)
-            ->where('available_at', '<=', now())
-            ->whereNull('next_retry_at')
-            ->orWhere('next_retry_at', '<=', now())
+            ->whereRaw('retry_count >= LEAST(max_retries, ?)', [$maxRetries])
+            ->update([
+                'status' => self::STATUS_FAILED,
+                'next_retry_at' => null,
+                'modified' => $now,
+            ]);
+
+        $webhooks = $this->eligibleQuery($maxRetries, $now)
             ->orderBy('created', 'asc')
+            ->orderBy('id', 'asc')
             ->limit($limit)
             ->get();
 
@@ -114,8 +127,10 @@ class ProcessWebhookQueue extends Command
             // Log::debug("[ProcessWebhookQueue] Processing webhook #{$webhook->id}, event_key: {$webhook->event_key}, URL: {$webhook->target_url}");
 
             try {
-                $this->processSingleWebhook($webhook);
-                $processed++;
+                //POCOR-9929: count only rows actually claimed and sent
+                if ($this->processSingleWebhook($webhook, $maxRetries)) {
+                    $processed++;
+                }
                 // Log::info("[ProcessWebhookQueue] ✓ Successfully processed webhook #{$webhook->id}");
             } catch (\Throwable $e) {
                 Log::error("[ProcessWebhookQueue] ✗ Failed to process webhook #{$webhook->id}: " . $e->getMessage());
@@ -128,22 +143,55 @@ class ProcessWebhookQueue extends Command
     }
 
     /**
+     * POCOR-9929: single definition of "eligible to send now", shared by the batch
+     * select and the per-row claim so the two can never diverge.
+     *
+     * @param int $maxRetries
+     * @param \DateTimeInterface $now
+     * @return \Illuminate\Database\Query\Builder
+     */
+    private function eligibleQuery(int $maxRetries, $now)
+    {
+        return DB::table('webhook_queue')
+            ->where('status', self::STATUS_PENDING)
+            ->whereRaw('retry_count < LEAST(max_retries, ?)', [$maxRetries])
+            ->where('available_at', '<=', $now)
+            ->where(function ($query) use ($now) {
+                $query->whereNull('next_retry_at')
+                    ->orWhere('next_retry_at', '<=', $now);
+            });
+    }
+
+    /**
      * Process a single webhook with transaction safety
      *
      * @param object $webhook
+     * @param int $maxRetries
+     * @return bool false when the row was no longer pending and was skipped
      */
-    private function processSingleWebhook(object $webhook): void
+    private function processSingleWebhook(object $webhook, int $maxRetries): bool
     {
+        //POCOR-9929: effective retry limit is the lower of the command option and the row's own limit
+        $retryLimit = min($maxRetries, (int) $webhook->max_retries);
+        $claimed = false;
+
         // Log::debug("[ProcessWebhookQueue] START processSingleWebhook for webhook #{$webhook->id}");
         // Log::debug("[ProcessWebhookQueue] Event: {$webhook->event_key}, Method: {$webhook->http_method}, URL: {$webhook->target_url}");
 
         // POCOR-9257: Transaction safety - send + status update wrapped together
-        DB::transaction(function () use ($webhook) {
-            // Mark as processing
-            // Log::debug("[ProcessWebhookQueue] Marking webhook #{$webhook->id} as PROCESSING");
-            DB::table('webhook_queue')
+        DB::transaction(function () use ($webhook, $maxRetries, $retryLimit, &$claimed) {
+            //POCOR-9929: claim the row only if it is still pending and below its retry limit,
+            // so a completed / exhausted row (or one claimed by another runner) is never re-sent.
+            // retry_count must still equal the fetched value: if another runner already handled
+            // this attempt (and rescheduled it), the claim fails instead of re-sending early.
+            $claimed = $this->eligibleQuery($maxRetries, now())
                 ->where('id', $webhook->id)
-                ->update(['status' => self::STATUS_PROCESSING]);
+                ->where('retry_count', $webhook->retry_count)
+                ->update(['status' => self::STATUS_PROCESSING]) > 0;
+
+            if (!$claimed) {
+                return;
+            }
 
             // Send webhook
             // Log::debug("[ProcessWebhookQueue] Calling WebhookSender->send() for webhook #{$webhook->id}");
@@ -162,6 +210,7 @@ class ProcessWebhookQueue extends Command
                     ->where('id', $webhook->id)
                     ->update([
                         'status' => self::STATUS_SENT,
+                        'next_retry_at' => null, //POCOR-9929: clear schedule once delivered
                         'response_status' => $result['status_code'],
                         'response_body' => $result['body'],
                         'duration_ms' => $result['duration_ms'],
@@ -179,7 +228,7 @@ class ProcessWebhookQueue extends Command
 
                 Log::warning("[ProcessWebhookQueue] ✗ Webhook #{$webhook->id} failed - Error: {$result['error']}");
 
-                if ($retryCount < $webhook->max_retries) {
+                if ($retryCount < $retryLimit) {
                     // Schedule retry with exponential backoff
                     $nextRetryAt = $this->calculateNextRetry($retryCount);
 
@@ -209,6 +258,7 @@ class ProcessWebhookQueue extends Command
                         ->update([
                             'status' => self::STATUS_FAILED,
                             'retry_count' => $retryCount,
+                            'next_retry_at' => null, //POCOR-9929: clear schedule once retries are exhausted
                             'last_error' => $result['error'],
                             'response_status' => $result['status_code'],
                             'response_body' => $result['body'],
@@ -226,6 +276,7 @@ class ProcessWebhookQueue extends Command
         });
 
         // Log::debug("[ProcessWebhookQueue] END processSingleWebhook for webhook #{$webhook->id}");
+        return $claimed;
     }
 
     /**
