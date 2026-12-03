@@ -10,6 +10,10 @@ use Cake\Log\Log;
 
 class WebhookController extends AppController
 {
+    //POCOR-9930: must equal App\Console\Commands\ProcessWebhookQueue::EXIT_ALREADY_RUNNING (api/).
+    // The two apps cannot share a constant; ProcessWebhookQueueTest checks the api side keeps 3.
+    private const EXIT_ALREADY_RUNNING = 3;
+
     public function initialize(): void
     {
         parent::initialize();
@@ -19,13 +23,19 @@ class WebhookController extends AppController
     public function processQueue()
     {
         $apiPath = ROOT . DS . 'api';
-        $command = 'cd ' . escapeshellarg($apiPath) . ' && php artisan webhooks:process 2>&1';
+        //POCOR-9930: --report-skip makes the processor exit with EXIT_ALREADY_RUNNING when another run holds its lock
+        $command = 'cd ' . escapeshellarg($apiPath) . ' && php artisan webhooks:process --report-skip 2>&1';
 
         exec($command, $output, $returnVar);
 
         $outputText = implode("\n", $output);
 
-        if ($returnVar === 0) {
+        //POCOR-9930: another run holds the processor lock; say so instead of reporting success.
+        // Detected by exit code, never by the output text.
+        if ($returnVar === self::EXIT_ALREADY_RUNNING) {
+            $this->Alert->warning(__('Another webhook queue processor is already running. Please try again in a minute.'), ['type' => 'string', 'reset' => true]);
+            Log::info('[Webhook] Manual Process Queue skipped: another processor is running.');
+        } elseif ($returnVar === 0) {
             $this->Alert->success(__('Webhook queue processed successfully.'), ['type' => 'string', 'reset' => true]);
             Log::info('[Webhook] Queue processed via manual button. Output: ' . $outputText);
         } else {
