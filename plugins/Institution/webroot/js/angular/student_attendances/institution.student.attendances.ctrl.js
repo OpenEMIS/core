@@ -1628,6 +1628,18 @@ function InstitutionStudentAttendancesController(
                 UtilsSvc.isAppendLoader(false);
             });
     };
+    // POCOR-9955: attendance of a non-editable Academic Period stays viewable but cannot be
+    // added/edited - Administration > Academic Periods > Editable = No
+    vm.isAcademicPeriodEditable = function () {
+        for (var i = 0; i < vm.academicPeriodOptions.length; i++) {
+            if (vm.academicPeriodOptions[i].id == vm.selectedAcademicPeriod) {
+                var editable = vm.academicPeriodOptions[i].editable;
+                return angular.isUndefined(editable) || editable === true || editable == 1;
+            }
+        }
+        return true;
+    };
+
     //POCOR-9652: returns true when the currently selected day is flagged as No Scheduled Classes
     vm.isNoScheduledDay = function () {
         return vm.classStudentList.length > 0 && vm.classStudentList[0].no_scheduled_class == 1;

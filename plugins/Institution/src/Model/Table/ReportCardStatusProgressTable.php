@@ -73,7 +73,7 @@ class ReportCardStatusProgressTable extends ControllerActionTable
     ******************************************************************************************************************/
     public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
-
+        $this->controller->getReportCardTabElements('ReportCardStatuses'); // POCOR-9956
     }
 
     public function indexBeforeQuerybkp(EventInterface $event, Query $query, ArrayObject $extra)

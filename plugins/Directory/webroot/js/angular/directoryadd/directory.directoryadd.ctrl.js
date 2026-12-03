@@ -521,6 +521,10 @@ function DirectoryAddController($scope, $q, $window, $http, $filter, $timeout, U
                         {
                             headerName: userCtrl.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -606,6 +610,10 @@ function DirectoryAddController($scope, $q, $window, $http, $filter, $timeout, U
                         {
                             headerName: userCtrl.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -690,6 +698,10 @@ function DirectoryAddController($scope, $q, $window, $http, $filter, $timeout, U
                         {
                             headerName: userCtrl.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -768,6 +780,10 @@ function DirectoryAddController($scope, $q, $window, $http, $filter, $timeout, U
                         {
                             headerName: userCtrl.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -878,7 +894,7 @@ function DirectoryAddController($scope, $q, $window, $http, $filter, $timeout, U
         userCtrl.selectedUserData.third_name = selectedData.third_name;
         userCtrl.selectedUserData.last_name = selectedData.last_name;
         userCtrl.selectedUserData.preferred_name = selectedData.preferred_name;
-        userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth;
+        userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth_formatted || selectedData.date_of_birth; //POCOR-9947: configured date format
         userCtrl.selectedUserData.email = selectedData.email;
         userCtrl.selectedUserData.mobile_number = selectedData.mobile_number;
         userCtrl.selectedUserData.gender_id = selectedData.gender_id;
@@ -970,7 +986,7 @@ function DirectoryAddController($scope, $q, $window, $http, $filter, $timeout, U
                 userCtrl.selectedUserData.third_name = selectedData.third_name;
                 userCtrl.selectedUserData.last_name = selectedData.last_name;
                 userCtrl.selectedUserData.preferred_name = selectedData.preferred_name;
-                userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth;
+                userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth_formatted || selectedData.date_of_birth; //POCOR-9947: configured date format
                 userCtrl.selectedUserData.email = selectedData.email;
                 userCtrl.selectedUserData.mobile_number = selectedData.mobile_number;
                 userCtrl.selectedUserData.gender_id = selectedData.gender_id;
@@ -1029,7 +1045,7 @@ function DirectoryAddController($scope, $q, $window, $http, $filter, $timeout, U
             userCtrl.selectedUserData.third_name = selectedData.third_name;
             userCtrl.selectedUserData.last_name = selectedData.last_name;
             userCtrl.selectedUserData.preferred_name = selectedData.preferred_name;
-            userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth;
+            userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth_formatted || selectedData.date_of_birth; //POCOR-9947: configured date format
             userCtrl.selectedUserData.email = selectedData.email;
             userCtrl.selectedUserData.mobile_number = selectedData.mobile_number;
             userCtrl.selectedUserData.gender_id = selectedData.gender_id;

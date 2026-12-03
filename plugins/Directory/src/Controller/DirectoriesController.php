@@ -10,6 +10,7 @@ use Cake\ORM\Query;
 use Cake\ORM\TableRegistry;
 use Cake\Utility\Inflector;
 use App\Controller\AppController;
+use App\Utility\SystemDate; //POCOR-9947
 use Cake\Http\Response;
 use Cake\Http\Client;
 use User\Controller\SyncUserTrait; //POCOR-9590
@@ -1763,6 +1764,13 @@ class DirectoriesController extends AppController
         // Read JSON input
         $requestData = $this->getRequestData();
 
+        //POCOR-9947: say why there are no matches, instead of an empty grid that looks like "this person does not
+        //exist" and leads to a duplicate being created. getUserInternalSearch() also matches nobody in this case.
+        if (!empty($requestData['date_of_birth']) && SystemDate::toYmd($requestData['date_of_birth']) === null) {
+            return $this->sendJsonResponse(['message' => __('Invalid date of birth.'), 'data' => [], 'total' => 0])
+                ->withStatus(400);
+        }
+
         // Get the internal search results
         $internalSearchResults = $Directories::getUserInternalSearch($requestData);
 //        Log::debug(__FUNCTION__);
@@ -2084,7 +2092,13 @@ class DirectoriesController extends AppController
         $openemisNo = $params['openemis_no'] ?? null;
         $identityNumber = $params['identity_number'] ?? null;
         $nationalityID = $params['nationality_id'] ?? null;
-        $dateOfBirth = !empty($params['date_of_birth']) ? date('Y-m-d', strtotime($params['date_of_birth'])) : null;
+        $dateOfBirth = !empty($params['date_of_birth']) ? SystemDate::toYmd($params['date_of_birth']) : null; //POCOR-9947
+        //POCOR-9947: a DOB that was given but cannot be read must not silently drop the DOB filter -
+        //the external source would then match on identity alone and could return other people's records.
+        if (!empty($params['date_of_birth']) && $dateOfBirth === null) {
+            return $this->sendJsonResponse(['error' => __('Invalid date of birth.'), 'data' => [], 'total' => 0])
+                ->withStatus(400);
+        }
         $limit = $params['limit'] ?? 10;
         $page = $params['page'] ?? 1;
         $id = $params['id'] ?? '';
@@ -2436,12 +2450,18 @@ class DirectoriesController extends AppController
         ];
 
         $requestData = $this->getRequestData();
+        //POCOR-9947: never send the request without the DOB filter when one was given but is unreadable.
+        //Thrown here, the caller's try/catch in directoryExternalSearch() returns it as {error: ...}.
+        $dateOfBirth = !empty($requestData['date_of_birth']) ? SystemDate::toYmd($requestData['date_of_birth']) : '';
+        if ($dateOfBirth === null) {
+            throw new \InvalidArgumentException(__('Invalid date of birth.'));
+        }
         $fieldMapping = [
             '{page}' => $requestData['page'] ?? 1,
             '{limit}' => $requestData['limit'] ?? 10,
             '{first_name}' => $requestData['first_name'] ?? '',
             '{last_name}' => $requestData['last_name'] ?? '',
-            '{date_of_birth}' => isset($requestData['date_of_birth']) ? date('Y-m-d', strtotime($requestData['date_of_birth'])) : '',
+            '{date_of_birth}' => $dateOfBirth, //POCOR-9947
             '{identity_number}' => $identityNumber ?? $requestData['identity_number'] ?? ''
         ];
 

@@ -455,6 +455,50 @@ class InstitutionInfrastructuresTable extends AppTable
             'label' => __('Institution Status')
         ];
 
+        //POCOR-9905 six new institution-level columns added here
+        $newFields[] = [
+            'key' => 'InstitutionOwnerships.name',
+            'field' => 'institution_ownership_name',
+            'type' => 'string',
+            'label' => __('Ownership')
+        ];
+
+        $newFields[] = [
+            'key' => 'InstitutionTypes.name',
+            'field' => 'institution_type_name',
+            'type' => 'string',
+            'label' => __('Institution Type')
+        ];
+
+        $newFields[] = [
+            'key' => 'InstitutionSectors.name',
+            'field' => 'institution_sector_name',
+            'type' => 'string',
+            'label' => __('Sector')
+        ];
+
+        $newFields[] = [
+            'key' => 'InstitutionProviders.name',
+            'field' => 'institution_provider_name',
+            'type' => 'string',
+            'label' => __('Provider')
+        ];
+
+        $newFields[] = [
+            'key' => 'InstitutionLocalities.name',
+            'field' => 'institution_locality_name',
+            'type' => 'string',
+            'label' => __('Locality')
+        ];
+
+        $newFields[] = [
+            'key' => 'AreaAdministratives.name',
+            'field' => 'area_administrative_name',
+            'type' => 'string',
+            'label' => __('Area Administration')
+        ];
+        //POCOR-9905 ends here
+
         /**end here */
         $newFields[] = [
             'key' => 'land_infrastructure_code',
@@ -771,6 +815,14 @@ class InstitutionInfrastructuresTable extends AppTable
                         //POCOR-5698 ends here
                         'land_infrastructure_ownership'=>$infrastructureOwnerships->aliasField('name'),
                         'land_infrastructure_accessibility' => 'Institution'.$level.'.'.'accessibility',
+                        //POCOR-9905 six new institution-level columns added here
+                        'institution_ownership_name' => 'InstitutionOwnerships.name',
+                        'institution_type_name' => 'InstitutionTypes.name',
+                        'institution_sector_name' => 'InstitutionSectors.name',
+                        'institution_provider_name' => 'InstitutionProviders.name',
+                        'institution_locality_name' => 'InstitutionLocalities.name',
+                        'area_administrative_name' => 'AreaAdministratives.name',
+                        //POCOR-9905 ends here
                         ])
                         ->LeftJoin([ 'Institution'.$level => 'institution_'.lcfirst($level) ], [
                             'Institution'.$level.'.'.'institution_id = ' . $this->aliasField('id'),
@@ -805,6 +857,26 @@ class InstitutionInfrastructuresTable extends AppTable
                         ->LeftJoin([$infrastructureOwnerships->getAlias() => $infrastructureOwnerships->getTable()], [
                             'Institution'.$level.'.'.$type.'_status_id = ' . $infrastructureOwnerships->aliasField('id'),
                         ])
+                        //POCOR-9905 six new institution-level columns - joined off $this, which
+                        //is the institutions table itself (see setTable('institutions') above)
+                        ->LeftJoin(['InstitutionOwnerships' => 'institution_ownerships'], [
+                            'InstitutionOwnerships.id = ' . $this->aliasField('institution_ownership_id'),
+                        ])
+                        ->LeftJoin(['InstitutionTypes' => 'institution_types'], [
+                            'InstitutionTypes.id = ' . $this->aliasField('institution_type_id'),
+                        ])
+                        ->LeftJoin(['InstitutionSectors' => 'institution_sectors'], [
+                            'InstitutionSectors.id = ' . $this->aliasField('institution_sector_id'),
+                        ])
+                        ->LeftJoin(['InstitutionProviders' => 'institution_providers'], [
+                            'InstitutionProviders.id = ' . $this->aliasField('institution_provider_id'),
+                        ])
+                        ->LeftJoin(['InstitutionLocalities' => 'institution_localities'], [
+                            'InstitutionLocalities.id = ' . $this->aliasField('institution_locality_id'),
+                        ])
+                        ->LeftJoin(['AreaAdministratives' => 'area_administratives'], [
+                            'AreaAdministratives.id = ' . $this->aliasField('area_administrative_id'),
+                        ])
                     ->where($conditions)
                     ->distinct(['Institution' . $level . '.id']);
         }
@@ -830,6 +902,14 @@ class InstitutionInfrastructuresTable extends AppTable
                         'land_infrastructure_ownership'=>$infrastructureOwnerships->aliasField('name'),
                         'land_infrastructure_accessibility' => 'Institution'.$level.'.'.'accessibility',
                         'institution_buildings_name' => 'Institution'.$InstitutionBuildings.'.'.'name', //POCOR-6731
+                        //POCOR-9905 six new institution-level columns added here
+                        'institution_ownership_name' => 'InstitutionOwnerships.name',
+                        'institution_type_name' => 'InstitutionTypes.name',
+                        'institution_sector_name' => 'InstitutionSectors.name',
+                        'institution_provider_name' => 'InstitutionProviders.name',
+                        'institution_locality_name' => 'InstitutionLocalities.name',
+                        'area_administrative_name' => 'AreaAdministratives.name',
+                        //POCOR-9905 ends here
                         ])
                         ->LeftJoin([ 'Institution'.$level => 'institution_'.lcfirst($level) ], [
                             'Institution'.$level.'.'.'institution_id = ' . $this->aliasField('id'),
@@ -867,6 +947,26 @@ class InstitutionInfrastructuresTable extends AppTable
                         ->LeftJoin([$infrastructureOwnerships->getAlias() => $infrastructureOwnerships->getTable()], [
                             'Institution'.$level.'.'.$type.'_status_id = ' . $infrastructureOwnerships->aliasField('id'),
                         ])
+                        //POCOR-9905 six new institution-level columns - joined off $this, which
+                        //is the institutions table itself (see setTable('institutions') above)
+                        ->LeftJoin(['InstitutionOwnerships' => 'institution_ownerships'], [
+                            'InstitutionOwnerships.id = ' . $this->aliasField('institution_ownership_id'),
+                        ])
+                        ->LeftJoin(['InstitutionTypes' => 'institution_types'], [
+                            'InstitutionTypes.id = ' . $this->aliasField('institution_type_id'),
+                        ])
+                        ->LeftJoin(['InstitutionSectors' => 'institution_sectors'], [
+                            'InstitutionSectors.id = ' . $this->aliasField('institution_sector_id'),
+                        ])
+                        ->LeftJoin(['InstitutionProviders' => 'institution_providers'], [
+                            'InstitutionProviders.id = ' . $this->aliasField('institution_provider_id'),
+                        ])
+                        ->LeftJoin(['InstitutionLocalities' => 'institution_localities'], [
+                            'InstitutionLocalities.id = ' . $this->aliasField('institution_locality_id'),
+                        ])
+                        ->LeftJoin(['AreaAdministratives' => 'area_administratives'], [
+                            'AreaAdministratives.id = ' . $this->aliasField('area_administrative_id'),
+                        ])
                     ->where($conditions)
                     ->group(['Institution' . $level . '.id']) // Ensures one row per institution
                     ->distinct(['Institution' . $level . '.id']);
@@ -896,6 +996,14 @@ class InstitutionInfrastructuresTable extends AppTable
                         'institution_buildings_name' => 'InstitutionBuildings.name',
                         'institution_floor_name' => 'InstitutionFloors.name',
                         //End POCOR-6731
+                        //POCOR-9905 six new institution-level columns added here
+                        'institution_ownership_name' => 'InstitutionOwnerships.name',
+                        'institution_type_name' => 'InstitutionTypes.name',
+                        'institution_sector_name' => 'InstitutionSectors.name',
+                        'institution_provider_name' => 'InstitutionProviders.name',
+                        'institution_locality_name' => 'InstitutionLocalities.name',
+                        'area_administrative_name' => 'AreaAdministratives.name',
+                        //POCOR-9905 ends here
                         ])
                 ->innerJoin([$areas->getAlias() => $areas->getTable()],[
                    $this->aliasField('area_id = ') . $areas->aliasField('id'),
@@ -934,6 +1042,26 @@ class InstitutionInfrastructuresTable extends AppTable
                             //status
                 ->LeftJoin([$infrastructureOwnerships->getAlias() => $infrastructureOwnerships->getTable()], [
                             'Institution'.$level.'.'.$type.'_status_id = ' . $infrastructureOwnerships->aliasField('id'),
+                ])
+                //POCOR-9905 six new institution-level columns - joined off $this, which
+                //is the institutions table itself (see setTable('institutions') above)
+                ->LeftJoin(['InstitutionOwnerships' => 'institution_ownerships'], [
+                    'InstitutionOwnerships.id = ' . $this->aliasField('institution_ownership_id'),
+                ])
+                ->LeftJoin(['InstitutionTypes' => 'institution_types'], [
+                    'InstitutionTypes.id = ' . $this->aliasField('institution_type_id'),
+                ])
+                ->LeftJoin(['InstitutionSectors' => 'institution_sectors'], [
+                    'InstitutionSectors.id = ' . $this->aliasField('institution_sector_id'),
+                ])
+                ->LeftJoin(['InstitutionProviders' => 'institution_providers'], [
+                    'InstitutionProviders.id = ' . $this->aliasField('institution_provider_id'),
+                ])
+                ->LeftJoin(['InstitutionLocalities' => 'institution_localities'], [
+                    'InstitutionLocalities.id = ' . $this->aliasField('institution_locality_id'),
+                ])
+                ->LeftJoin(['AreaAdministratives' => 'area_administratives'], [
+                    'AreaAdministratives.id = ' . $this->aliasField('area_administrative_id'),
                 ])
                 ->join([
                 'shift_info' => [

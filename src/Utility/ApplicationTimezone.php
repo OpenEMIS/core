@@ -18,7 +18,11 @@ use Cake\ORM\TableRegistry;
  */
 class ApplicationTimezone
 {
-    public const CACHE_KEY = 'display_timezone_identifier';
+    //POCOR-9929: new key (was 'display_timezone_identifier'). The old entry holds the already
+    // converted value, e.g. "UTC" for US/Eastern, and lives +1 year in tmp/cache/persistent,
+    // so servers that keep that folder across a deploy would otherwise never pick up the fix.
+    // The cache now stores the raw config value; it is converted after reading.
+    public const CACHE_KEY = 'display_timezone_identifier_v2';
 
     public const CACHE_CONFIG = 'app_config';
 
@@ -47,7 +51,7 @@ class ApplicationTimezone
                 ? (string)$row->value
                 : (string)(Configure::read('App.displayTimezoneFallback') ?? 'UTC');
             $tz = self::normalizeTimezoneIdentifier($raw);
-            Cache::write(self::CACHE_KEY, $tz, self::CACHE_CONFIG);
+            Cache::write(self::CACHE_KEY, $raw, self::CACHE_CONFIG);
             Configure::write('App.displayTimezone', $tz);
         } catch (\Throwable $e) {
             $fallback = self::normalizeTimezoneIdentifier(
@@ -120,7 +124,11 @@ class ApplicationTimezone
         if ($identifier === '') {
             return 'UTC';
         }
-        if (in_array($identifier, timezone_identifiers_list(), true)) {
+        //POCOR-9929: include backward-compatible names (US/Eastern, US/Pacific, Canada/Atlantic...).
+        // Several Time Zone dropdown options use them; without ALL_WITH_BC they silently fell back
+        // to UTC here while Laravel (AppServiceProvider::applySystemTimezone) accepted them, so the
+        // two apps ran in different time zones (e.g. webhook jobs held 5 hours for US/Eastern).
+        if (in_array($identifier, timezone_identifiers_list(\DateTimeZone::ALL_WITH_BC), true)) {
             return $identifier;
         }
 

@@ -19,13 +19,19 @@ use Illuminate\Support\Facades\Log;
  *
  * Cron schedule (every minute):
  *   * * * * * php artisan webhooks:process --once
+ *
+ * POCOR-9930: only one processor runs per database at a time (MySQL GET_LOCK), whatever
+ * started it (cron line, schedule:run, openemis-core:run, the Process Queue button, any
+ * number of servers). Each job is also claimed atomically and committed before it is sent,
+ * so even without the lock a delivery attempt can be sent by one process only.
  */
 class ProcessWebhookQueue extends Command
 {
     protected $signature = 'webhooks:process
                             {--limit=100 : Maximum webhooks to process per batch}
                             {--once : Process one batch and exit}
-                            {--max-retries=3 : Maximum retry attempts}';
+                            {--max-retries=3 : Maximum retry attempts}
+                            {--report-skip : Exit with code 3 (not 0) when another processor is already running}';
 
     protected $description = 'POCOR-9257: Process pending webhooks from queue';
 
@@ -37,10 +43,23 @@ class ProcessWebhookQueue extends Command
     const STATUS_SENT = 2;
     const STATUS_FAILED = -1;
 
+    //POCOR-9930: printed when another processor holds the lock (for people reading the output only)
+    const ALREADY_RUNNING_MESSAGE = 'Another webhook queue processor is already running; skipped.';
+
+    //POCOR-9930: exit code for "skipped, another processor holds the lock", returned only with
+    // --report-skip. The CakePHP Process Queue button (Alert\Controller\WebhookController::processQueue)
+    // passes that option and checks this code, so it never depends on the message text. The scheduler
+    // does not pass it and still gets 0, so a skipped run is not logged as a failure.
+    const EXIT_ALREADY_RUNNING = 3;
+
+    //POCOR-9930: a PROCESSING claim older than this belongs to a process that died mid-send.
+    // Must be well above the longest possible send (connect 10s + timeout 30s).
+    const STALE_CLAIM_MINUTES = 15;
+
     public function __construct()
     {
         parent::__construct();
-        $this->sender = new WebhookSender();
+        $this->sender = app(WebhookSender::class); //POCOR-9930: resolved from the container so tests can fake it
     }
 
     public function handle(): int
@@ -53,20 +72,39 @@ class ProcessWebhookQueue extends Command
 
         $processed = 0;
 
-        do {
-            $batchProcessed = $this->processBatch($limit, $maxRetries);
-            $processed += $batchProcessed;
+        //POCOR-9930: one processor per database at a time, across processes and servers
+        $lockName = $this->lockName();
+        try {
+            $acquired = $this->acquireLock($lockName);
+        } catch (\Throwable $e) {
+            //POCOR-9930: a database error is a failure, not "another processor is running"
+            Log::error('[ProcessWebhookQueue] Could not acquire processor lock: ' . $e->getMessage());
+            $this->error('Could not acquire the webhook processor lock: ' . $e->getMessage());
+            return self::FAILURE;
+        }
+        if (!$acquired) {
+            $this->line(self::ALREADY_RUNNING_MESSAGE);
+            return $this->option('report-skip') ? self::EXIT_ALREADY_RUNNING : self::SUCCESS;
+        }
 
-            if ($batchProcessed > 0) {
-                // $this->info("✓ Processed {$batchProcessed} webhooks (total: {$processed})");
-            }
+        try {
+            do {
+                $batchProcessed = $this->processBatch($limit, $maxRetries);
+                $processed += $batchProcessed;
 
-            if (!$once && $batchProcessed > 0) {
-                // Brief pause between batches
-                sleep(1);
-            }
+                if ($batchProcessed > 0) {
+                    // $this->info("✓ Processed {$batchProcessed} webhooks (total: {$processed})");
+                }
 
-        } while (!$once && $batchProcessed > 0);
+                if (!$once && $batchProcessed > 0) {
+                    // Brief pause between batches
+                    sleep(1);
+                }
+
+            } while (!$once && $batchProcessed > 0);
+        } finally {
+            $this->releaseLock($lockName);
+        }
 
         if ($processed === 0) {
             // $this->info("✓ No pending webhooks");
@@ -75,6 +113,37 @@ class ProcessWebhookQueue extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    /**
+     * POCOR-9930: lock name scoped to the current database, so installations sharing one
+     * MySQL server (e.g. several dev databases) do not block each other. Max 64 chars.
+     */
+    private function lockName(): string
+    {
+        return 'webhooks_process_' . md5((string) DB::connection()->getDatabaseName());
+    }
+
+    /**
+     * POCOR-9930: non-blocking MySQL named lock. It belongs to this DB connection and is
+     * released automatically if the process dies, so it can never get stuck.
+     *
+     * @return bool false only when another connection holds the lock
+     * @throws \Throwable on a database error (handled by the caller as a failure)
+     */
+    private function acquireLock(string $lockName): bool
+    {
+        $row = DB::selectOne('SELECT GET_LOCK(?, 0) AS acquired', [$lockName]);
+        return $row !== null && (int) $row->acquired === 1;
+    }
+
+    private function releaseLock(string $lockName): void
+    {
+        try {
+            DB::selectOne('SELECT RELEASE_LOCK(?) AS released', [$lockName]);
+        } catch (\Throwable $e) {
+            Log::warning('[ProcessWebhookQueue] Could not release processor lock: ' . $e->getMessage());
+        }
     }
 
     /**
@@ -90,13 +159,30 @@ class ProcessWebhookQueue extends Command
 
         // Fetch pending webhooks (with retry logic)
         // Log::debug("[ProcessWebhookQueue] Querying webhook_queue for pending webhooks...");
-        $webhooks = DB::table('webhook_queue')
+        //POCOR-9929: the next_retry_at OR condition must be grouped. Previously the
+        // ungrouped orWhere() produced "... AND next_retry_at IS NULL OR next_retry_at <= NOW()",
+        // so any row with a past next_retry_at (including SENT and FAILED rows) was selected
+        // regardless of status/retry_count, and the same oldest batch was re-sent every run.
+        $now = now();
+
+        //POCOR-9930: a claim left in PROCESSING by a process that died mid-send is counted as a
+        // failed attempt and returned to the retry flow (the exhausted check below then applies).
+        $this->recoverStaleClaims($now);
+
+        //POCOR-9929: pending rows that already reached their retry limit are finalised as FAILED
+        // (and their retry schedule cleared) so they are excluded for good and visible in Webhook Failures.
+        DB::table('webhook_queue')
             ->where('status', self::STATUS_PENDING)
-            ->where('retry_count', '<', $maxRetries)
-            ->where('available_at', '<=', now())
-            ->whereNull('next_retry_at')
-            ->orWhere('next_retry_at', '<=', now())
+            ->whereRaw('retry_count >= LEAST(max_retries, ?)', [$maxRetries])
+            ->update([
+                'status' => self::STATUS_FAILED,
+                'next_retry_at' => null,
+                'modified' => $now,
+            ]);
+
+        $webhooks = $this->eligibleQuery($maxRetries, $now)
             ->orderBy('created', 'asc')
+            ->orderBy('id', 'asc')
             ->limit($limit)
             ->get();
 
@@ -114,8 +200,10 @@ class ProcessWebhookQueue extends Command
             // Log::debug("[ProcessWebhookQueue] Processing webhook #{$webhook->id}, event_key: {$webhook->event_key}, URL: {$webhook->target_url}");
 
             try {
-                $this->processSingleWebhook($webhook);
-                $processed++;
+                //POCOR-9929: count only rows actually claimed and sent
+                if ($this->processSingleWebhook($webhook, $maxRetries)) {
+                    $processed++;
+                }
                 // Log::info("[ProcessWebhookQueue] ✓ Successfully processed webhook #{$webhook->id}");
             } catch (\Throwable $e) {
                 Log::error("[ProcessWebhookQueue] ✗ Failed to process webhook #{$webhook->id}: " . $e->getMessage());
@@ -128,104 +216,165 @@ class ProcessWebhookQueue extends Command
     }
 
     /**
-     * Process a single webhook with transaction safety
+     * POCOR-9930: return claims left in PROCESSING by a process that died mid-send to the retry
+     * flow, counting the interrupted attempt and recording it in webhook_logs like any other
+     * failed attempt. Runs while holding the processor lock.
+     *
+     * @param \Illuminate\Support\Carbon $now
+     */
+    private function recoverStaleClaims($now): void
+    {
+        $error = 'Processing was interrupted before a result was recorded';
+
+        $stale = DB::table('webhook_queue')
+            ->where('status', self::STATUS_PROCESSING)
+            ->where(function ($query) use ($now) {
+                $query->whereNull('modified')
+                    ->orWhere('modified', '<', $now->copy()->subMinutes(self::STALE_CLAIM_MINUTES));
+            })
+            ->get();
+
+        foreach ($stale as $webhook) {
+            $recovered = DB::table('webhook_queue')
+                ->where('id', $webhook->id)
+                ->where('status', self::STATUS_PROCESSING)
+                ->where('retry_count', $webhook->retry_count)
+                ->update([
+                    'status' => self::STATUS_PENDING,
+                    'retry_count' => $webhook->retry_count + 1,
+                    'next_retry_at' => $now,
+                    'last_error' => $error,
+                    'modified' => $now,
+                ]);
+
+            if ($recovered > 0) {
+                Log::warning("[ProcessWebhookQueue] Webhook #{$webhook->id} recovered from an interrupted run");
+                $this->logWebhook(
+                    $webhook,
+                    ['status_code' => null, 'body' => null, 'duration_ms' => null, 'error' => $error],
+                    false,
+                    $webhook->retry_count + 1
+                );
+            }
+        }
+    }
+
+    /**
+     * POCOR-9929: single definition of "eligible to send now", shared by the batch
+     * select and the per-row claim so the two can never diverge.
+     *
+     * @param int $maxRetries
+     * @param \DateTimeInterface $now
+     * @return \Illuminate\Database\Query\Builder
+     */
+    private function eligibleQuery(int $maxRetries, $now)
+    {
+        return DB::table('webhook_queue')
+            ->where('status', self::STATUS_PENDING)
+            ->whereRaw('retry_count < LEAST(max_retries, ?)', [$maxRetries])
+            ->where('available_at', '<=', $now)
+            ->where(function ($query) use ($now) {
+                $query->whereNull('next_retry_at')
+                    ->orWhere('next_retry_at', '<=', $now);
+            });
+    }
+
+    /**
+     * Process a single webhook.
+     *
+     * POCOR-9930: claim -> send -> record result. The claim is committed on its own before the
+     * HTTP call, so no other process can claim the same delivery attempt, and no database
+     * lock is held while waiting on the remote endpoint.
      *
      * @param object $webhook
+     * @param int $maxRetries
+     * @return bool false when the row could not be claimed (already handled elsewhere) and was skipped
      */
-    private function processSingleWebhook(object $webhook): void
+    private function processSingleWebhook(object $webhook, int $maxRetries): bool
     {
-        // Log::debug("[ProcessWebhookQueue] START processSingleWebhook for webhook #{$webhook->id}");
-        // Log::debug("[ProcessWebhookQueue] Event: {$webhook->event_key}, Method: {$webhook->http_method}, URL: {$webhook->target_url}");
+        //POCOR-9929: effective retry limit is the lower of the command option and the row's own limit
+        $retryLimit = min($maxRetries, (int) $webhook->max_retries);
 
-        // POCOR-9257: Transaction safety - send + status update wrapped together
-        DB::transaction(function () use ($webhook) {
-            // Mark as processing
-            // Log::debug("[ProcessWebhookQueue] Marking webhook #{$webhook->id} as PROCESSING");
-            DB::table('webhook_queue')
+        //POCOR-9929/9930: atomic claim. Succeeds only if the row is still eligible and still on the
+        // attempt we read (same retry_count). It runs outside a transaction (autocommit), so the
+        // PROCESSING status is committed and visible to every other process before anything is sent.
+        $claimed = $this->eligibleQuery($maxRetries, now())
+            ->where('id', $webhook->id)
+            ->where('retry_count', $webhook->retry_count)
+            ->update([
+                'status' => self::STATUS_PROCESSING,
+                'modified' => now(), //POCOR-9930: claim time, used to recover stale claims
+            ]) > 0;
+
+        if (!$claimed) {
+            return false;
+        }
+
+        //POCOR-9930: send outside any transaction (WebhookSender never throws; it returns success=false)
+        $result = $this->sender->send((array) $webhook);
+
+        //POCOR-9930: record the outcome. Every update is guarded by "still PROCESSING on the attempt
+        // we claimed" so a claim that was meanwhile recovered as stale (retry_count raised) and
+        // possibly claimed again is never overwritten.
+        DB::transaction(function () use ($webhook, $result, $retryLimit) {
+            $owned = DB::table('webhook_queue')
                 ->where('id', $webhook->id)
-                ->update(['status' => self::STATUS_PROCESSING]);
+                ->where('status', self::STATUS_PROCESSING)
+                ->where('retry_count', $webhook->retry_count);
 
-            // Send webhook
-            // Log::debug("[ProcessWebhookQueue] Calling WebhookSender->send() for webhook #{$webhook->id}");
-            $startTime = microtime(true);
-            $result = $this->sender->send((array) $webhook);
-            $elapsedMs = round((microtime(true) - $startTime) * 1000, 2);
-
-            // Log::debug("[ProcessWebhookQueue] WebhookSender returned - Success: " . ($result['success'] ? 'YES' : 'NO') . ", Status: {$result['status_code']}, Duration: {$elapsedMs}ms");
-
-            // Determine final status
             if ($result['success']) {
-                // Success - mark as sent
-                // Log::info("[ProcessWebhookQueue] ✓ Webhook #{$webhook->id} sent successfully - HTTP {$result['status_code']} in {$result['duration_ms']}ms");
+                $owned->update([
+                    'status' => self::STATUS_SENT,
+                    'next_retry_at' => null, //POCOR-9929: clear schedule once delivered
+                    'response_status' => $result['status_code'],
+                    'response_body' => $result['body'],
+                    'duration_ms' => $result['duration_ms'],
+                    'sent_at' => now(),
+                    'modified' => now(),
+                ]);
 
-                DB::table('webhook_queue')
-                    ->where('id', $webhook->id)
-                    ->update([
-                        'status' => self::STATUS_SENT,
-                        'response_status' => $result['status_code'],
-                        'response_body' => $result['body'],
-                        'duration_ms' => $result['duration_ms'],
-                        'sent_at' => now(),
-                        'modified' => now(),
-                    ]);
-
-                // Log to webhook_logs
-                // Log::debug("[ProcessWebhookQueue] Logging successful webhook attempt to webhook_logs");
                 $this->logWebhook($webhook, $result, true, $webhook->retry_count);
-
-            } else {
-                // Failed - check if should retry
-                $retryCount = $webhook->retry_count + 1;
-
-                Log::warning("[ProcessWebhookQueue] ✗ Webhook #{$webhook->id} failed - Error: {$result['error']}");
-
-                if ($retryCount < $webhook->max_retries) {
-                    // Schedule retry with exponential backoff
-                    $nextRetryAt = $this->calculateNextRetry($retryCount);
-
-                    // Log::info("[ProcessWebhookQueue] Scheduling retry #{$retryCount} for webhook #{$webhook->id} at {$nextRetryAt}");
-
-                    DB::table('webhook_queue')
-                        ->where('id', $webhook->id)
-                        ->update([
-                            'status' => self::STATUS_PENDING,
-                            'retry_count' => $retryCount,
-                            'next_retry_at' => $nextRetryAt,
-                            'last_error' => $result['error'],
-                            'response_status' => $result['status_code'],
-                            'response_body' => $result['body'],
-                            'duration_ms' => $result['duration_ms'],
-                            'modified' => now(),
-                        ]);
-
-                    $this->warn("⚠ Webhook #{$webhook->id} failed, retry #{$retryCount} scheduled for {$nextRetryAt}");
-                } else {
-                    // Max retries reached - mark as failed
-                    Log::error("[ProcessWebhookQueue] ✗✗✗ Webhook #{$webhook->id} PERMANENTLY FAILED after {$retryCount} attempts");
-                    Log::error("[ProcessWebhookQueue] Final error: {$result['error']}");
-
-                    DB::table('webhook_queue')
-                        ->where('id', $webhook->id)
-                        ->update([
-                            'status' => self::STATUS_FAILED,
-                            'retry_count' => $retryCount,
-                            'last_error' => $result['error'],
-                            'response_status' => $result['status_code'],
-                            'response_body' => $result['body'],
-                            'duration_ms' => $result['duration_ms'],
-                            'modified' => now(),
-                        ]);
-
-                    Log::error("[ProcessWebhookQueue] Webhook #{$webhook->id} failed permanently after {$retryCount} attempts: " . $result['error']);
-                }
-
-                // Log to webhook_logs
-                // Log::debug("[ProcessWebhookQueue] Logging failed webhook attempt to webhook_logs");
-                $this->logWebhook($webhook, $result, false, $retryCount);
+                return;
             }
+
+            $retryCount = $webhook->retry_count + 1;
+            Log::warning("[ProcessWebhookQueue] Webhook #{$webhook->id} failed - Error: {$result['error']}");
+
+            if ($retryCount < $retryLimit) {
+                // Schedule retry with exponential backoff; the retry goes through the same claim
+                $nextRetryAt = $this->calculateNextRetry($retryCount);
+
+                $owned->update([
+                    'status' => self::STATUS_PENDING,
+                    'retry_count' => $retryCount,
+                    'next_retry_at' => $nextRetryAt,
+                    'last_error' => $result['error'],
+                    'response_status' => $result['status_code'],
+                    'response_body' => $result['body'],
+                    'duration_ms' => $result['duration_ms'],
+                    'modified' => now(),
+                ]);
+
+                $this->warn("Webhook #{$webhook->id} failed, retry #{$retryCount} scheduled for {$nextRetryAt}");
+            } else {
+                $owned->update([
+                    'status' => self::STATUS_FAILED,
+                    'retry_count' => $retryCount,
+                    'next_retry_at' => null, //POCOR-9929: clear schedule once retries are exhausted
+                    'last_error' => $result['error'],
+                    'response_status' => $result['status_code'],
+                    'response_body' => $result['body'],
+                    'duration_ms' => $result['duration_ms'],
+                    'modified' => now(),
+                ]);
+
+                Log::error("[ProcessWebhookQueue] Webhook #{$webhook->id} failed permanently after {$retryCount} attempts: " . $result['error']);
+            }
+
+            $this->logWebhook($webhook, $result, false, $retryCount);
         });
 
-        // Log::debug("[ProcessWebhookQueue] END processSingleWebhook for webhook #{$webhook->id}");
+        return true;
     }
 
     /**

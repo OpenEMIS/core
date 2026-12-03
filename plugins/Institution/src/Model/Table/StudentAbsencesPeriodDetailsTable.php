@@ -27,6 +27,20 @@ class StudentAbsencesPeriodDetailsTable extends AppTable
     private ?array $absenceAlertValidTypeIds = null;
     private mixed  $absenceAlert             = null; // false = checked but not found in DB
     private ?array $absenceAlertActiveRules  = null;
+    // POCOR-9955: per-request cache of academic_period_id => editable (one lookup per period, not per row)
+    private array  $editablePeriodCache      = [];
+
+    /**
+     * POCOR-9955: (int) id so a missing value resolves to "not editable" instead of
+     * get(null) throwing InvalidPrimaryKeyException
+     */
+    private function isAcademicPeriodEditable(int $academicPeriodId): bool
+    {
+        if (!array_key_exists($academicPeriodId, $this->editablePeriodCache)) {
+            $this->editablePeriodCache[$academicPeriodId] = (bool)$this->AcademicPeriods->getEditable($academicPeriodId);
+        }
+        return $this->editablePeriodCache[$academicPeriodId];
+    }
 
     public function initialize(array $config): void
     {
@@ -154,6 +168,14 @@ class StudentAbsencesPeriodDetailsTable extends AppTable
         //     'date' => $entity->date ?? null,
         //     'period' => $entity->period ?? null
         // ]));
+
+        // POCOR-9955: attendance of a non-editable Academic Period must not be changed
+        // (this also covers marking PRESENT, which deletes the absence row below)
+        if (!$this->isAcademicPeriodEditable((int)$entity->academic_period_id)) {
+            $entity->setError('academic_period_id', __('Academic Period is not editable'));
+            $event->stopPropagation();
+            return false;
+        }
 
         if ($entity->absence_type_id == 0) {
             // Log::debug('[SAVE PHP] absence_type_id == 0 → DELETING record (PRESENT)');

@@ -105,6 +105,19 @@ $loginUserId = $_SESSION['Auth']['User']['id'];
             border-color: #CC5C5C !important;
         }
 
+        /* POCOR-9903: subject + assessment period mark headers wrap onto two lines */
+        .assessment-period-mark-header .ag-header-cell-label,
+        .assessment-period-mark-header .ag-header-cell-text {
+            white-space: normal !important;
+            line-height: 14px;
+            overflow: visible;
+        }
+        .assessment-period-mark-header .ag-header-cell-label {
+            display: flex;
+            align-items: center;
+            height: 100%;
+        }
+
         .ag-cell textarea#comment:focus {
             outline: none;
         }

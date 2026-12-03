@@ -643,6 +643,10 @@ function DirectoryaddSvc($http, $q, $filter, KdOrmSvc, AggridLocaleSvc, AlertSvc
                         {
                             headerName: scope.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -729,6 +733,10 @@ function DirectoryaddSvc($http, $q, $filter, KdOrmSvc, AggridLocaleSvc, AlertSvc
                         {
                             headerName: scope.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -826,6 +834,10 @@ function DirectoryaddSvc($http, $q, $filter, KdOrmSvc, AggridLocaleSvc, AlertSvc
                         {
                             headerName: scope.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -920,6 +932,10 @@ function DirectoryaddSvc($http, $q, $filter, KdOrmSvc, AggridLocaleSvc, AlertSvc
                         {
                             headerName: scope.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -1221,6 +1237,12 @@ function DirectoryaddSvc($http, $q, $filter, KdOrmSvc, AggridLocaleSvc, AlertSvc
                         return scope.processGridUserRecord(gridData, params, totalRowCount);
                     }, function (error) {
                         console.error(error);
+                        //POCOR-9947: show the server's reason (e.g. "Invalid date of birth.") and end the grid's loading state
+                        if (error && error.data && error.data.message) {
+                            scope.message = error.data.message;
+                            scope.messageClass = 'alert-danger';
+                        }
+                        params.successCallback([], 0);
                         UtilsSvc.isAppendLoader(false);
                     });
             }

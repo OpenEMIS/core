@@ -711,7 +711,7 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
         directorySvc.restoreUserData(userCtrl);
         directorySvc.clearSelectionState(userCtrl, {staffData: null, selectedUser: null});
         if (userCtrl.selectedUserData.date_of_birth) {
-            userSvc.formatDate(userCtrl.selectedUserData.date_of_birth).then(function (d) {
+            userSvc.formatDate(userCtrl.selectedUserData.date_of_birth, true).then(function (d) {
                 userCtrl.selectedUserData.date_of_birth = d;
             });
         }
@@ -732,7 +732,7 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
         } else {
             switch (userCtrl.step) {
                 case 'internal_search': {
-                    userSvc.formatDate(userCtrl.selectedUserData.date_of_birth).then(function (formattedDate) {
+                    userSvc.formatDate(userCtrl.selectedUserData.date_of_birth, true).then(function (formattedDate) {
                         userCtrl.selectedUserData.date_of_birth = formattedDate;
                     });
                     userCtrl.step = 'user_details';
@@ -1116,7 +1116,7 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
         userCtrl.selectedUserData.last_name = selectedData.last_name;
         userCtrl.selectedUserData.name = selectedData.name; // POCOR-8532
         userCtrl.selectedUserData.preferred_name = selectedData.preferred_name;
-        userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth;
+        userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth_formatted || selectedData.date_of_birth; //POCOR-9947: configured date format
         userCtrl.selectedUserData.email = selectedData.email;
         userCtrl.selectedUserData.mobile_number = selectedData.mobile_number;
         userCtrl.selectedUserData.gender_id = selectedData.gender_id;
@@ -1214,7 +1214,7 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
                 userCtrl.selectedUserData.third_name = selectedData.third_name;
                 userCtrl.selectedUserData.last_name = selectedData.last_name;
                 userCtrl.selectedUserData.preferred_name = selectedData.preferred_name;
-                userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth;
+                userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth_formatted || selectedData.date_of_birth; //POCOR-9947: configured date format
                 userCtrl.selectedUserData.email = selectedData.email;
                 userCtrl.selectedUserData.mobile_number = selectedData.mobile_number;
                 userCtrl.selectedUserData.gender_id = selectedData.gender_id;
@@ -1273,7 +1273,7 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
             userCtrl.selectedUserData.third_name = selectedData.third_name;
             userCtrl.selectedUserData.last_name = selectedData.last_name;
             userCtrl.selectedUserData.preferred_name = selectedData.preferred_name;
-            userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth;
+            userCtrl.selectedUserData.date_of_birth = selectedData.date_of_birth_formatted || selectedData.date_of_birth; //POCOR-9947: configured date format
             userCtrl.selectedUserData.email = selectedData.email;
             userCtrl.selectedUserData.mobile_number = selectedData.mobile_number;
             userCtrl.selectedUserData.gender_id = selectedData.gender_id;
@@ -1338,6 +1338,10 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
                         {
                             headerName: userCtrl.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -1414,6 +1418,10 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
                         {
                             headerName: userCtrl.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -1490,6 +1498,10 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
                         {
                             headerName: userCtrl.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -1559,6 +1571,10 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
                         {
                             headerName: userCtrl.translateFields.date_of_birth,
                             field: "date_of_birth",
+                            //POCOR-9947: show the DOB in the configured date format (internal search sends date_of_birth_formatted)
+                            valueGetter: function (params) {
+                                return params.data ? (params.data.date_of_birth_formatted || params.data.date_of_birth) : '';
+                            },
                             suppressMenu: true,
                             suppressSorting: true
                         },
@@ -1951,23 +1967,6 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
         });
     }
 
-    function onAddStaffCompleteClick() {
-        userCtrl.postForm().then(function (response) {
-            if (userCtrl.addStaffError) {
-                angular.element(document.querySelector('#wizard')).wizard('selectedItem', {
-                    step: "addStaff"
-                });
-            } else if (userCtrl.transferStaffError) {
-                angular.element(document.querySelector('#wizard')).wizard('selectedItem', {
-                    step: "transferStaff"
-                });
-            }
-        }, function (error) {
-            console.error(error);
-            // error handling here
-        });
-    }
-
     function onExternalSearchClick() {
         angular.element(document.querySelector('#wizard')).wizard('selectedItem', {
             step: "externalSearch"
@@ -2084,82 +2083,6 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
                 console.error(error);
                 AlertSvc.error($scope, 'There is an error in adding staff transfer request.');
             })
-    }
-
-    function postForm() {
-        var deferred = $q.defer();
-        // console.log("StaffController"+StaffController);
-        var academicPeriodId = (userCtrl.academicPeriodOptions.hasOwnProperty('selectedOption')) ? userCtrl.academicPeriodOptions.selectedOption.id : '';
-        var positionType = userCtrl.positionType;
-        var institutionPositionId = (userCtrl.institutionPositionOptions.hasOwnProperty('selectedOption') && userCtrl.institutionPositionOptions.selectedOption != null) ? userCtrl.institutionPositionOptions.selectedOption.value : '';
-        institutionPositionId = (institutionPositionId == undefined) ? '' : institutionPositionId;
-        var fte = userCtrl.fte;
-        var staffPositionGradeId = (userCtrl.staffPositionGradeId != null && userCtrl.staffPositionGradeId.hasOwnProperty('id')) ? userCtrl.staffPositionGradeId.id : '';//POCOR-5069
-        var staffTypeId = (userCtrl.staffTypeId != null && userCtrl.staffTypeId.hasOwnProperty('id')) ? userCtrl.staffTypeId.id : '';
-        var startDate = userCtrl.startDate;
-        var startDateArr = startDate.split("-");
-        var shiftId = userCtrl.staffShiftsId;
-        startDate = startDateArr[2] + '-' + startDateArr[1] + '-' + startDateArr[0];
-        for (i = 0; i < startDateArr.length; i++) {
-            if (startDateArr[i] == undefined || startDateArr[i] == null || startDateArr[i] == '') {
-                startDate = undefined;
-            }
-        }
-        var endDate = userCtrl.endDate;
-
-        if (!userCtrl.createNewStaff) {
-            if (userCtrl.externalSearch) {
-                var staffData = userCtrl.selectedUserData;
-                var amendedStaffData = Object.assign({}, staffData);
-                userSvc.formatDate(amendedStaffData.date_of_birth).then(function (formattedDate) {
-                    amendedStaffData.date_of_birth = formattedDate;
-                });
-                //POCOR-6576 - added shiftId parameter as shiftId) was missing ealier
-                return userCtrl.addStaffUser(amendedStaffData, academicPeriodId, institutionPositionId, positionType, fte, staffTypeId, startDate, endDate, shiftId, staffPositionGradeId);//POCOR-5069 add staffPositionGradeId
-            } else {
-                var staffId = userCtrl.selectedStaff;
-                return userCtrl.insertStaffData(staffId, academicPeriodId, institutionPositionId, positionType, fte, staffTypeId, startDate, endDate, {}, shiftId, staffPositionGradeId);//POCOR-5069 add staffPositionGradeId
-            }
-        } else {
-            if (userCtrl.selectedUserData != null) {
-                var staffData = {};
-                var log = [];
-                angular.forEach(userCtrl.selectedUserData, function (value, key) {
-                    staffData[key] = value;
-                }, log);
-                if (staffData.hasOwnProperty('date_of_birth')) {
-                    var dateOfBirth = staffData.date_of_birth;
-                    var dateOfBirthArr = dateOfBirth.split("-");
-                    dateOfBirth = dateOfBirthArr[2] + '-' + dateOfBirthArr[1] + '-' + dateOfBirthArr[0];
-                    staffData.date_of_birth = dateOfBirth;
-                }
-                delete staffData['id'];
-                delete staffData['institution_staff'];
-                delete staffData['is_staff'];
-                delete staffData['is_guardian'];
-                delete staffData['address'];
-                delete staffData['postal_code'];
-                delete staffData['address_area_id'];
-                delete staffData['birthplace_area_id'];
-                delete staffData['date_of_death'];
-                staffData['super_admin'] = 0;
-                staffData['status'] = 1;
-                delete staffData['last_login'];
-                delete staffData['photo_name'];
-                delete staffData['photo_content'];
-                delete staffData['modified'];
-                delete staffData['modified_user_id'];
-                delete staffData['created'];
-                delete staffData['created_user_id'];
-                if (staffData['username'] == '') {
-                    staffData['username'] = null;
-                    staffData['password'] = null;
-                } else {
-                    staffData['password'] = (staffData['password'] == '') ? null : staffData['password'];
-                }
-                return userCtrl.addStaffUser(staffData, academicPeriodId, institutionPositionId, positionType, fte, staffTypeId, startDate, endDate, shiftId, staffPositionGradeId);//POCOR-5069 add staffPositionGradeId
-            }
-        }
     }
 
     function addStaffUser(staffData, academicPeriodId, institutionPositionId, positionType, fte, staffTypeId, startDate, endDate, shiftId, staffPositionGradeId) {//POCOR-5069 add staffPositionGradeId
