@@ -2162,6 +2162,32 @@ class WorkflowBehavior extends Behavior
                                 $autoAssignAssignee = $event->getResult();
                             }
                             $actionType = $actionObj->action;
+
+                            // POCOR-9940: resolve institution_id the same reliable way
+                            // autoAssignAssignee() already does (further below in this same
+                            // class) - via the onSetCustomAssigneeParams event, which lets
+                            // entity-specific tables (eg InstitutionStaffTransfersTable,
+                            // switching between previous_institution_id/new_institution_id
+                            // depending on whose turn it is to act) resolve the correct
+                            // institution. The event handlers key off $entity->status_id, which
+                            // must be the step the record is moving INTO (next_workflow_step_id),
+                            // not the step it's currently on - the assignee being picked belongs
+                            // to whoever owns the next step, same as autoAssignAssignee() sees
+                            // once the transition has already happened. A clone carries that
+                            // without mutating the entity used for the rest of this button.
+                            // Falls back to a plain institution_id field for entities that don't
+                            // need this. Passed through so the assignee AJAX call
+                            // (ajaxGetAssignees) doesn't have to guess it from the Referer header
+                            // or stale session state, which was the root cause of the
+                            // wrong-institution bug.
+                            $nextStepEntity = clone $entity;
+                            $nextStepEntity->status_id = $actionObj->next_workflow_step_id;
+                            $customAssigneeParams = ['institution_id' => $entity->institution_id ?? null];
+                            $customParamsEvent = $model->dispatchEvent('Workflow.onSetCustomAssigneeParams', [$nextStepEntity, $customAssigneeParams], $this);
+                            if ($customParamsEvent->getResult()) {
+                                $customAssigneeParams = $customParamsEvent->getResult();
+                            }
+
                             $button = [
                                 'id' => $actionObj->id,
                                 'name' => $actionObj->name,
@@ -2173,7 +2199,9 @@ class WorkflowBehavior extends Behavior
                                 'event_description' => $eventDescription,
                                 'is_school_based' => $isSchoolBased,
                                 'auto_assign_assignee' => $autoAssignAssignee,
-                                'modal_visible_field' => $visibleField
+                                'modal_visible_field' => $visibleField,
+                                'record_id' => $entity->id ?? null,
+                                'institution_id' => $customAssigneeParams['institution_id'] ?? null
                             ];
 
                             $json = json_encode($button, JSON_NUMERIC_CHECK);

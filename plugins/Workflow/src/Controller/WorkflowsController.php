@@ -221,22 +221,33 @@ class WorkflowsController extends AppController
     public function ajaxGetAssignees()
     {
         $this->viewBuilder()->setLayout('ajax');
-        /*
-         - missing institution_id is profile->staff->carrer
-         -Start POCOR-6619
-        */
+
         $url = $_SERVER['HTTP_REFERER'];
         $queryString = parse_url($url);
-        $urlInstitutionId = $queryString['query'];
-        $getInstitutionId = explode("=",$urlInstitutionId);
+        $urlInstitutionId = $queryString['query'] ?? '';
+        $getInstitutionId = explode("=", $urlInstitutionId);
 
-        try {
-            $institutionID = $this->paramsDecode($getInstitutionId[1])['institution_id'];
-        } catch (\Exception $exception) {
-            $institutionID = $this->getInstitutionIDFromUrl($url);
+        // POCOR-9940: the record's own institution/id, passed explicitly by the page that
+        // rendered the action button (see WorkflowBehavior::setToolbarButtons()) - this is
+        // what the record actually belongs to, known with certainty. Preferred over the
+        // Referer-header/URL guessing below, which was the root cause of the wrong
+        // institution (and therefore wrong assignee list) being used depending on which
+        // page the user navigated from.
+        $institutionID = $this->request->getQuery('institution_id');
+        $recordID = $this->request->getQuery('record_id');
+
+        if (empty($institutionID)) {
+            /*
+            - missing institution_id is profile->staff->carrer
+            -Start POCOR-6619
+            */
+            try {
+                $institutionID = $this->paramsDecode($getInstitutionId[1])['institution_id'];
+            } catch (\Exception $exception) {
+                $institutionID = $this->getInstitutionIDFromUrl($url);
+            }
+            //End POCOR-6619
         }
-
-        //End POCOR-6619
 
         $isSchoolBased = $this->request->getQuery('is_school_based');
         $nextStepId = $this->request->getQuery('next_step_id');
@@ -251,10 +262,11 @@ class WorkflowsController extends AppController
 
         if (!$autoAssignAssignee) {
             $SecurityGroupUsers = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
+
             $params = [
                 'is_school_based' => $isSchoolBased,
                 'workflow_step_id' => $nextStepId,
-                'url_institution_id' => $getInstitutionId[1]  //POCOR-6619
+                'url_institution_id' => $getInstitutionId[1] ?? null  //POCOR-6619
             ];
 
             if ($isSchoolBased) {
@@ -264,7 +276,7 @@ class WorkflowsController extends AppController
                 }
                 /*$session = $this->request->getSession();
                 if ($session->check('Institution.Institutions.id')) {
-                    $institutionId = $session->read('Institution.Institutions.id') ;
+                    $institutionId = $session->read('Institution.Institutions.id');
                     $params['institution_id'] = $institutionId;
                 }*/
             }
@@ -284,6 +296,7 @@ class WorkflowsController extends AppController
         } else {
             //POCOR-8642 --START
             $SecurityGroupUsers = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
+
             if (!empty($studentTransferInstitutionId)) {
                 // POCOR-9935: institution of the next step's owner (sending or receiving),
                 // resolved from the transfer record - see getStudentTransferAssigneeInstitutionId()
@@ -293,43 +306,63 @@ class WorkflowsController extends AppController
                     'institution_id' => $studentTransferInstitutionId
                 ];
             } else {
-            $path = $queryString['path'];
-            $segments = explode('/', $path);
-            //echo "<pre>";print_r($_SESSION);exit;
-            if (count($segments) > 0) {
-                $institutionIndex = array_search('Institutions', $segments);
-                if ($institutionIndex !== false && isset($segments[$institutionIndex + 1])) {
-                    $transferType = $segments[$institutionIndex + 1];
+                $path = $queryString['path'] ?? '';
+                $segments = explode('/', $path);
+                //echo "<pre>";print_r($_SESSION);exit;
+
+                if (count($segments) > 0) {
+                    $institutionIndex = array_search('Institutions', $segments);
+                    if ($institutionIndex !== false && isset($segments[$institutionIndex + 1])) {
+                        $transferType = $segments[$institutionIndex + 1];
+                    } else {
+                        $transferType = '';
+                    }
                 } else {
                     $transferType = '';
                 }
-            } else {
-                $transferType = '';
-            }
 
-            if ($transferType === 'StudentTransferOut' || $transferType === 'StudentTransferIn') {
-                $tableName = 'Institution.StudentTransferOut';
-                $primaryKey = $_SESSION['Institution'][$transferType]['primaryKey']; // Fetching primaryKey for StudentTransferOut
-            } elseif ($transferType === 'StaffTransferOut' || $transferType === 'StaffTransferIn') {
-                $tableName = 'Institution.StaffTransferOut';
-                $primaryKey = $_SESSION['Institution'][$transferType]['primaryKey']; // Fetching primaryKey for StaffTransferOut
-            }
-
-            $id = isset($primaryKey['id']) ? $primaryKey['id'] : null;
-            $institutionId = isset($primaryKey['institution_id']) ? $primaryKey['institution_id'] : null;
-            $receivingInsttutionId = TableRegistry::getTableLocator()->get($tableName)->getReceivingInstList($id);
-
-            $params = [
-                'is_school_based' => $isSchoolBased,
-                'workflow_step_id' => $nextStepId,
-                'url_institution_id' => $getInstitutionId[1]  //POCOR-6619
-            ];
-
-            if ($isSchoolBased) {
-                if (!empty($institutionID)) {
-                    $params['institution_id'] = $receivingInsttutionId;
+                if ($transferType === 'StudentTransferOut' || $transferType === 'StudentTransferIn') {
+                    $tableName = 'Institution.StudentTransferOut';
+                    $primaryKey = $_SESSION['Institution'][$transferType]['primaryKey'] ?? [];
+                } elseif ($transferType === 'StaffTransferOut' || $transferType === 'StaffTransferIn') {
+                    $tableName = 'Institution.StaffTransferOut';
+                    $primaryKey = $_SESSION['Institution'][$transferType]['primaryKey'] ?? [];
                 }
-            }
+
+                // POCOR-9940: prefer the record explicitly passed by the page (recordID, read
+                // above) over $_SESSION[...]['primaryKey'] - that session value has no guaranteed
+                // relationship to the record actually being acted on (it's whatever transfer of
+                // this type was last opened, possibly a completely different one), which was the
+                // root cause of the wrong receiving institution being looked up here.
+                $id = !empty($recordID) ? $recordID : (isset($primaryKey['id']) ? $primaryKey['id'] : null);
+
+                $receivingInsttutionId = (!empty($id) && isset($tableName))
+                    ? TableRegistry::getTableLocator()->get($tableName)->getReceivingInstList($id)
+                    : null;
+
+                $params = [
+                    'is_school_based' => $isSchoolBased,
+                    'workflow_step_id' => $nextStepId,
+                    'url_institution_id' => $getInstitutionId[1] ?? null  //POCOR-6619
+                ];
+
+                if ($isSchoolBased) {
+                    // POCOR-9940: $institutionID comes from the button's own
+                    // onSetCustomAssigneeParams resolution (see WorkflowBehavior::setToolbarButtons()),
+                    // which picks previous_institution_id vs new_institution_id based on the NEXT
+                    // step's institution_owner - correct regardless of whether it's the sending or
+                    // receiving institution's turn to act next. $receivingInsttutionId, by contrast,
+                    // comes from getReceivingInstList(), which always returns new_institution_id no
+                    // matter the step - wrong whenever the outgoing/sending institution is the one
+                    // that should act next. So the reliable, step-aware value must win; the old
+                    // lookup is kept only as a last-resort fallback for requests that don't carry
+                    // institution_id at all.
+                    if (!empty($institutionID)) {
+                        $params['institution_id'] = $institutionID;
+                    } elseif (!empty($receivingInsttutionId)) {
+                        $params['institution_id'] = $receivingInsttutionId;
+                    }
+                }
             } // POCOR-9935: end of the non-Student-Transfer path
 
             $assigneeOptions = $SecurityGroupUsers->getAssigneeList($params);
@@ -340,7 +373,7 @@ class WorkflowsController extends AppController
             $defaultKey = empty($assigneeOptions) ? __('No options') : '-- ' . __('Select') . ' --';
             $options = $assigneeOptions;
 
-            if(empty($options)) {
+            if (empty($options)) {
 //                Log::write('debug', 'Auto Assign Assignee');
 
                 $defaultKey = '';
@@ -449,7 +482,7 @@ class WorkflowsController extends AppController
         $institutionID = -1;
         if ($viewParamValue) {
             $params = $this->paramsDecode($viewParamValue);
-            $institutionID = $params['institution_id'];
+            $institutionID = $params['institution_id'] ?? -1;
         }
         return $institutionID;
     }

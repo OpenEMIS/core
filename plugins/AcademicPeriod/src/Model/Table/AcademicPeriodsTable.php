@@ -304,6 +304,11 @@ class AcademicPeriodsTable extends ControllerActionTable
             $entity->old_end_year = $acedmicPeriodData->end_year;
         }
         //POCOR-5917 ends
+        //POCOR-9954: only a top-level period (Year) can be current. The form hides the field for
+        //lower levels (Term, Semester, ...); this also blocks it for any other save path.
+        if (!$this->isTopLevelPeriod($entity)) {
+            $entity->current = 0;
+        }
         if ($entity->current == 1) {
             $entity->editable = 1;
             $entity->visible = 1;
@@ -323,25 +328,9 @@ class AcademicPeriodsTable extends ControllerActionTable
                 ->execute();
             //POCOR-8645 end
         }
-        //POCOR-8645 start
-        else {
-            $condition = [
-                'parent_id' => $entity->parent_id,
-                'current' => 1
-            ];
-            if (!$entity->isNew()) {
-                $condition['id != '] = $entity->id;
-            }
-            $academicPeriodChildData = $this->find()->where($condition)->first();
-            if (empty($academicPeriodChildData)) {
-                $query = $this->query();
-                $updateResult = $query->update()
-                    ->set(['current' => $entity->current])
-                    ->where(['id' => $entity->parent_id])
-                    ->execute();
-            }
-        }
-        //POCOR-8645 end
+        //POCOR-9954: the POCOR-8645 else-branch that cleared the parent's current flag when a
+        //non-current child was saved is removed. It made adding a Term (Current = No) under the
+        //current Year silently un-set the Year, leaving no current Year at all.
 
     }
 
@@ -430,7 +419,8 @@ class AcademicPeriodsTable extends ControllerActionTable
         //POCOR-6825[END]
         if ($entity->getDirty('current')) { //check whether default value has been changed
             if ($entity->current) {
-                $this->triggerUpdateInstitutionShiftTypeShell($entity->id);
+                //POCOR-9954: shifts are per Year - pass the Year even when a Term was made current
+                $this->triggerUpdateInstitutionShiftTypeShell($this->getTopLevelAncestorId($entity->id));
             }
         }
 
@@ -506,6 +496,7 @@ class AcademicPeriodsTable extends ControllerActionTable
         $connection = $this->getConnection();
         $connection->getDriver()->enableAutoQuoting();
         $this->request->getData($this->getAlias())['current'] = $entity->current;
+        $this->editingTopLevelPeriod = $this->isTopLevelPeriod($entity); //POCOR-9954
         $this->field('visible');
 
         // set academic_period_level_id to not editable to prevent any classes/subjects to not in Year level
@@ -657,10 +648,57 @@ class AcademicPeriodsTable extends ControllerActionTable
 
     public function onUpdateFieldCurrent(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
+        //POCOR-9954: Current can only be set on a Year - hide it for any lower level
+        if (in_array($action, ['add', 'edit']) && !$this->isFormForTopLevelPeriod($action)) {
+            $attr['type'] = 'hidden';
+            $attr['value'] = 0;
+            $attr['attr']['value'] = 0;
+            return $attr;
+        }
+
         $attr['options'] = $this->getSelectOptions('general.yesno');
         $attr['onChangeReload'] = 'changeCurrent';
 
         return $attr;
+    }
+
+    /**
+     * POCOR-9954: whether the period being added/edited is at the top level (Year).
+     * Edit: the record's own level (the level is read-only on edit).
+     * Add: the level options only offer levels below the parent's level (see
+     * onUpdateFieldAcademicPeriodLevelId), so under a Year or lower the new period is never a Year;
+     * under the root ("All Data", which has no level) it is a Year.
+     */
+    private function isFormForTopLevelPeriod($action)
+    {
+        if ($action == 'edit') {
+            // set in editAfterAction, which runs before afterAction builds the 'current' field;
+            // unknown record => keep the old behaviour (beforeSave still enforces the rule)
+            return $this->editingTopLevelPeriod !== null ? $this->editingTopLevelPeriod : true;
+        }
+
+        $parentId = $this->request->getQuery('parent');
+        if (empty($parentId)) {
+            return true;
+        }
+        $parent = $this->find()
+            ->select([$this->aliasField('academic_period_level_id')])
+            ->where([$this->aliasField('id') => $parentId])
+            ->first();
+        // parent has a real level (Year or lower) => the child is below Year
+        return empty($parent) || !$this->Levels->exists([$this->Levels->aliasField('id') => $parent->academic_period_level_id]);
+    }
+
+    /**
+     * POCOR-9954: true when the period is at the top level (Year), or when no levels are configured.
+     */
+    public function isTopLevelPeriod($entity)
+    {
+        $topLevelId = $this->getTopLevelId();
+        if (!$topLevelId || !isset($entity->academic_period_level_id)) {
+            return true;
+        }
+        return $entity->academic_period_level_id == $topLevelId;
     }
 
     public function onUpdateFieldCopyDataFrom(EventInterface $event, array $attr, $action, ServerRequest $request)
@@ -1150,38 +1188,125 @@ class AcademicPeriodsTable extends ControllerActionTable
         }
     } //POCOR-6347 ends
 
+    /**
+     * POCOR-9944: getCurrent() can return a non-year period (e.g. a term), which is
+     * not in the year dropdowns built from getYearList(). Returns the year that
+     * contains the current period, or the first year in the list as a fallback.
+     */
+    public function getCurrentYear()
+    {
+        $yearList = $this->getYearList();
+        $periodId = $this->getCurrent();
+
+        $visited = [];
+        while ($periodId && !array_key_exists($periodId, $yearList) && !in_array($periodId, $visited)) {
+            $visited[] = $periodId;
+            $period = $this->find()
+                ->select([$this->aliasField('parent_id')])
+                ->where([$this->aliasField('id') => $periodId])
+                ->first();
+            $periodId = !empty($period) ? $period->parent_id : null;
+        }
+
+        if (!$periodId || !array_key_exists($periodId, $yearList)) {
+            $periodId = !empty($yearList) ? key($yearList) : 0;
+        }
+
+        return $periodId;
+    }
+
+    /**
+     * POCOR-9954: a Term and its parent Year can both be flagged current (POCOR-8645), but
+     * academic data (classes, templates, periods, shifts, ...) is configured per Year and almost
+     * every dropdown only lists Years. So the current period is always resolved at the top level:
+     * top-level periods are preferred, and a current lower-level period resolves to its Year.
+     * Single-level setups are unaffected (every period is already a Year).
+     */
     public function getCurrent()
     {
-        $query = $this->find()
-            ->select([$this->aliasField('id')])
-            ->where([
-                $this->aliasField('editable') => 1,
-                $this->aliasField('visible') . ' > 0',
-                $this->aliasField('current') => 1,
-                $this->aliasField('parent_id') . ' > 0',
-            ])
-            ->order(['start_date DESC']);
-        $countQuery = $query->count();
-        if ($countQuery > 0) {
-            $result = $query->first();
-            return $result->id;
-        } else {
-            $query = $this->find()
-                ->select([$this->aliasField('id')])
-                ->where([
-                    $this->aliasField('editable') => 1,
-                    $this->aliasField('visible') . ' > 0',
-                    $this->aliasField('parent_id') . ' > 0',
-                ])
-                ->order(['start_date DESC']);
-            $countQuery = $query->count();
-            if ($countQuery > 0) {
-                $result = $query->first();
-                return $result->id;
-            } else {
-                return 0;
+        $conditions = [
+            $this->aliasField('editable') => 1,
+            $this->aliasField('visible') . ' > 0',
+            $this->aliasField('parent_id') . ' > 0',
+        ];
+        $topLevelId = $this->getTopLevelId();
+        $topLevelOnly = $topLevelId ? [$this->aliasField('academic_period_level_id') => $topLevelId] : [];
+
+        // current Year first; then any current period (resolved to its Year below);
+        // then the same two steps without the current flag (old fallback: latest start date)
+        $attempts = [
+            $conditions + [$this->aliasField('current') => 1] + $topLevelOnly,
+            $conditions + [$this->aliasField('current') => 1],
+            $conditions + $topLevelOnly,
+            $conditions,
+        ];
+        foreach ($attempts as $where) {
+            $result = $this->find()
+                ->select([$this->aliasField('id'), $this->aliasField('academic_period_level_id')])
+                ->where($where)
+                ->order([$this->aliasField('start_date') => 'DESC'])
+                ->first();
+            if (!empty($result)) {
+                return (!$topLevelId || $result->academic_period_level_id == $topLevelId)
+                    ? $result->id
+                    : $this->getTopLevelAncestorId($result->id);
             }
         }
+
+        return 0;
+    }
+
+    /**
+     * POCOR-9954: id of the top academic period level (Year), memoized per table instance
+     * because getCurrent() is called from hundreds of places, often several times per request.
+     */
+    private $topLevelId = null;
+
+    /** POCOR-9954: whether the record on the edit form is a Year (null = not on an edit form) */
+    private $editingTopLevelPeriod = null;
+
+    private function getTopLevelId()
+    {
+        if ($this->topLevelId === null) {
+            $topLevel = $this->Levels->find()
+                ->select([$this->Levels->aliasField('id')])
+                ->order([$this->Levels->aliasField('level') => 'ASC'])
+                ->first();
+            $this->topLevelId = !empty($topLevel) ? $topLevel->id : 0;
+        }
+
+        return $this->topLevelId;
+    }
+
+    /**
+     * POCOR-9954: walks up parent_id from a period to its top-level (Year) ancestor.
+     * Returns the given id unchanged if it is already top level or the chain is broken.
+     */
+    public function getTopLevelAncestorId($periodId)
+    {
+        $topLevelId = $this->getTopLevelId();
+        if (!$topLevelId) {
+            return $periodId;
+        }
+
+        $id = $periodId;
+        $visited = [];
+        while ($id && !in_array($id, $visited)) {
+            $visited[] = $id;
+            $period = $this->find()
+                ->select([$this->aliasField('parent_id'), $this->aliasField('academic_period_level_id')])
+                ->where([$this->aliasField('id') => $id])
+                ->first();
+            if (empty($period)) {
+                break;
+            }
+            if ($period->academic_period_level_id == $topLevelId) {
+                return $id;
+            }
+            $id = $period->parent_id;
+        }
+
+        return $periodId;
     }
 
     public function generateMonthsByDates($startDate, $endDate)
@@ -1648,7 +1773,8 @@ class AcademicPeriodsTable extends ControllerActionTable
         return $query
             ->select([
                 $this->aliasField('id'),
-                $this->aliasField('name')
+                $this->aliasField('name'),
+                $this->aliasField('editable') // POCOR-9955: lets the attendance page hide Edit for non-editable periods
             ])
             ->find('years')
             ->matching('InstitutionClasses', function ($q) use ($institutionId) {

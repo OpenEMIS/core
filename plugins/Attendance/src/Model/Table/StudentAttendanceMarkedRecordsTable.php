@@ -19,6 +19,23 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
     const MARKED = 1;
     const PARTIAL_MARKED = 2;
     const DAY_COLUMN_PREFIX = 'day_';
+
+    // POCOR-9955: per-request cache of academic_period_id => editable, so bulk saves
+    // (eg import) do not look up the same period once per row
+    private array $editablePeriodCache = [];
+
+    /**
+     * POCOR-9955: (int) id so a missing value resolves to "not editable" instead of
+     * get(null) throwing InvalidPrimaryKeyException
+     */
+    private function isAcademicPeriodEditable(int $academicPeriodId): bool
+    {
+        if (!array_key_exists($academicPeriodId, $this->editablePeriodCache)) {
+            $this->editablePeriodCache[$academicPeriodId] = (bool)$this->AcademicPeriods->getEditable($academicPeriodId);
+        }
+        return $this->editablePeriodCache[$academicPeriodId];
+    }
+
     public function initialize(array $config): void
     {
         $this->setTable('student_attendance_marked_records');
@@ -36,6 +53,13 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
     //POCOR-7023 starts
     public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
+        // POCOR-9955: block marking attendance (incl. direct REST add/edit) in a non-editable Academic Period
+        if (!$this->isAcademicPeriodEditable((int)$entity->academic_period_id)) {
+            $entity->setError('academic_period_id', __('Academic Period is not editable'));
+            $event->stopPropagation();
+            return false;
+        }
+
         $path_uri = '/restful/v2/Attendance-StudentAttendanceMarkedRecords.json';
         $requestMethod = isset($_SERVER['REQUEST_METHOD']) ? strtoupper($_SERVER['REQUEST_METHOD']) : ''; //POCOR-9617
         if (is_int(strpos($_SERVER['REQUEST_URI'], $path_uri)) && in_array($requestMethod, ['POST', 'PUT', 'PATCH'])) { //POCOR-9617: skip on GET (internal saves from findNoScheduledClass)
@@ -359,6 +383,23 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
         $day = $options['day_id'];
         $period = $options['attendance_period_id']; //POCOR-8383
         $subjectId = isset($options['subject_id']) ? (int)$options['subject_id'] : 0; //POCOR-9617
+
+        // POCOR-9955: no toggling of No Scheduled Class in a non-editable Academic Period;
+        // return the current state unchanged so the page simply reloads it
+        if (!$this->isAcademicPeriodEditable((int)$academicPeriodId)) {
+            $storedPeriod    = ($subjectId > 0) ? 0 : (int)$period;
+            $storedSubjectId = ($subjectId > 0) ? $subjectId : 0;
+            return $this->find()->where([
+                $this->aliasField('institution_class_id') => $institutionClassId,
+                $this->aliasField('education_grade_id')   => $educationGradeId,
+                $this->aliasField('institution_id')       => $institutionId,
+                $this->aliasField('academic_period_id')   => $academicPeriodId,
+                $this->aliasField('date')                 => $day,
+                $this->aliasField('period')               => $storedPeriod,
+                $this->aliasField('subject_id')           => $storedSubjectId,
+                $this->aliasField('no_scheduled_class')   => 1,
+            ])->limit(1);
+        }
 
         // Log::debug('[TEMP-LOG] findNoScheduledClass: START class=' . $institutionClassId . ' date=' . $day . ' period=' . $period . ' subject=' . $subjectId);
 

@@ -35,6 +35,7 @@ use Cake\I18n\FrozenTime;
 use Cake\Datasource\EntityInterface;
 use Cake\Http\Exception\NotFoundException;
 use Cake\Filesystem\File;
+use App\Utility\SystemDate; //POCOR-9947
 
 //POCOR-5672
 
@@ -6203,13 +6204,8 @@ class InstitutionsController extends AppController
     function getShifts()
     {   //get current academic period
         $academic_periods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
-        $academic_periods_result = $academic_periods
-            ->find()
-            ->select(['id', 'name'])
-            ->where(['current' => 1, 'visible' => 1])
-            ->first();
-
-        $academic_period_id = !empty($academic_periods_result) ? $academic_periods_result->id : 0;
+        //POCOR-9954: a Term and its Year can both be current; shifts are per Year
+        $academic_period_id = $academic_periods->getCurrent();
         $institutionId = $this->getInstitutionID();
         $shift = TableRegistry::getTableLocator()->get('Institution.InstitutionShifts');
         $shiftData = $shift->find('all',
@@ -6554,7 +6550,19 @@ class InstitutionsController extends AppController
         $requestData = $this->getRequestData();
 //        $this->log($requestData);
         $start_date = '01-01-1911';
-        $dateOfBirth = $this->getValue($requestData, 'date_of_birth', $start_date);
+        //POCOR-9947: the DOB arrives in the configured date_format; new \DateTime() reads 'a/b/Y' as m/d/Y
+        //(wrong age on 'd/m/Y' sites) or throws (e.g. '25/10/2015'), so parse it the same way as the save.
+        //An empty DOB falls back to the default, as a missing one always has. An unreadable one is reported
+        //in the endpoint's usual array shape (validation_error + message) so the form shows it on the field.
+        $dateOfBirth = $this->getValue($requestData, 'date_of_birth');
+        if ($dateOfBirth === null || (is_string($dateOfBirth) && trim($dateOfBirth) === '')) {
+            $dateOfBirth = '1911-01-01';
+        }
+        $dateOfBirth = SystemDate::toYmd($dateOfBirth);
+        if ($dateOfBirth === null) {
+            echo json_encode([['validation_error' => 1, 'message' => __('Invalid date of birth.')]]);
+            die;
+        }
         $educationGradeId = $this->getValue($requestData, 'education_grade_id', -1);
         $academic_period_id = $this->getValue($requestData, 'academic_period_id', -1);
 
@@ -7141,6 +7149,11 @@ class InstitutionsController extends AppController
         }
         //POCOR-9385: end — student creation restriction check
 
+        $dateError = $this->invalidStartEndDateResponse($requestData); //POCOR-9947: enrolment and transfer both use these
+        if ($dateError instanceof Response) {
+            return $dateError;
+        }
+
         //POCOR-9939: a transfer moves an EXISTING student - it creates/updates no security_users or
         //identity row, so the identity-conflict  below (which exists to stop a duplicate account
         //being created) must not run: the identity on the payload is the student's own and would
@@ -7164,6 +7177,10 @@ class InstitutionsController extends AppController
         $identityConflict = $this->identityOwnedByAnotherUser($requestData, $selectedUserId);
         if ($identityConflict instanceof Response) {
             return $identityConflict;
+        }
+        $dobError = $this->invalidDateOfBirthResponse($requestData, $selectedUserId); //POCOR-9947
+        if ($dobError instanceof Response) {
+            return $dobError;
         }
         $studentData = $this->extractSecurityUserData($requestData, $userId, true);
         $securityUserResult = $this->saveSecurityUser($studentData, $selectedUserId); //POCOR-9867
@@ -7221,12 +7238,21 @@ class InstitutionsController extends AppController
         //POCOR-9766: end
 //        Log::debug(print_r($requestData, true));
         $userId = $this->request->getSession()->read('Auth.User.id') ?? 1;
+        $dateError = $this->invalidStartEndDateResponse($requestData); //POCOR-9947: assignment and transfer both use these
+        if ($dateError instanceof Response) {
+            return $dateError;
+        }
         $staffData = $this->extractSecurityUserData($requestData, $userId, false,true);
 
         if ($requestData['is_diff_school'] == 1) {
             $userRecordId = $requestData['staff_id'];
             $result = $this->handleStaffTransfer($requestData, $userRecordId, $userId);
             return $this->sendJsonResponse(['message' => 'success', 'staff' => $result], 200);
+        }
+        //POCOR-9947: after the transfer branch - a transfer moves an existing staff member and writes no security_users row
+        $dobError = $this->invalidDateOfBirthResponse($requestData, $selectedUserId);
+        if ($dobError instanceof Response) {
+            return $dobError;
         }
         $securityUserResult = $this->saveSecurityUser($staffData, $selectedUserId); //POCOR-9867
         if ($securityUserResult instanceof \Cake\ORM\Entity) { // POCOR-9011
@@ -7252,6 +7278,60 @@ class InstitutionsController extends AppController
     }
 
     /**
+     * POCOR-9947: validate the date of birth before any row is written.
+     *
+     * security_users.date_of_birth is NOT NULL, so a NEW user (no $selectedUserId) must send one.
+     * An existing (selected) user may omit it or send it empty - extractSecurityUserData() then leaves
+     * it unset, as before. A DOB that is sent but cannot be read in the configured date_format is always
+     * rejected, instead of being saved with day/month swapped or as 1970-01-01.
+     *
+     * @param array $requestData
+     * @param int|null $selectedUserId Id of the existing user being saved, null when creating one
+     * @return \Cake\Http\Response|null 400 response, or null when the DOB is acceptable
+     */
+    private function invalidDateOfBirthResponse(array $requestData, $selectedUserId = null)
+    {
+        $value = $requestData['date_of_birth'] ?? null;
+        if ($value === null || (is_string($value) && trim($value) === '')) {
+            if (empty($selectedUserId)) {
+                return $this->sendJsonResponse(['message' => __('Date of birth is required.')], 400);
+            }
+            return null;
+        }
+        if (SystemDate::toYmd($value) === null) {
+            return $this->sendJsonResponse(['message' => __('Invalid date of birth.')], 400);
+        }
+        return null;
+    }
+
+    /**
+     * POCOR-9947: validate start_date / end_date before any row is written.
+     *
+     * Without this, a value that cannot be read in the configured date_format became null further down:
+     * a new student was created but silently NOT enrolled (handleStudentInstitutionData skips an empty
+     * start date) while the API returned "success", the staff assignment failed silently, and a transfer
+     * threw a 500 on where(['start_date' => null]). Empty values and the POCOR-9635 placeholders
+     * ('0000-00-00' / '1970-01-01' from a disabled end-date field) keep their previous handling.
+     *
+     * @param array $requestData
+     * @return \Cake\Http\Response|null 400 response, or null when the dates are acceptable
+     */
+    private function invalidStartEndDateResponse(array $requestData)
+    {
+        $labels = ['start_date' => __('Invalid start date.'), 'end_date' => __('Invalid end date.')];
+        foreach ($labels as $field => $message) {
+            $value = $requestData[$field] ?? null;
+            if (empty($value) || in_array($value, ['0000-00-00', '1970-01-01'], true)) {
+                continue;
+            }
+            if (SystemDate::toYmd($value) === null) {
+                return $this->sendJsonResponse(['message' => $message], 400);
+            }
+        }
+        return null;
+    }
+
+    /**
      * Extracts student data from the request. POCOR-8231
      * @param $requestData
      * @param $userId
@@ -7272,7 +7352,7 @@ class InstitutionsController extends AppController
             'last_name' => $requestData['last_name'] ?? null,
             'preferred_name' => $requestData['preferred_name'] ?? null,
             'gender_id' => $requestData['gender_id'] ?? null,
-            'date_of_birth' => isset($requestData['date_of_birth']) ? date('Y-m-d', strtotime($requestData['date_of_birth'])) : null,
+            'date_of_birth' => isset($requestData['date_of_birth']) ? SystemDate::toYmd($requestData['date_of_birth']) : null, //POCOR-9947
 
             'password' => isset($requestData['password']) ? password_hash($requestData['password'], PASSWORD_DEFAULT) : null,
             'address' => $requestData['address'] ?? null,
@@ -7916,8 +7996,8 @@ class InstitutionsController extends AppController
         $institutionClassId = $requestData['institution_class_id'] ?? null;
         $educationGradeId = $requestData['education_grade_id'] ?? null;
         $academicPeriodId = $requestData['academic_period_id'] ?? null;
-        $startDate = !empty($requestData['start_date']) ? date('Y-m-d', strtotime($requestData['start_date'])) : null;
-        $endDate = !empty($requestData['end_date']) ? date('Y-m-d', strtotime($requestData['end_date'])) : null;
+        $startDate = !empty($requestData['start_date']) ? SystemDate::toYmd($requestData['start_date']) /*POCOR-9947*/ : null;
+        $endDate = !empty($requestData['end_date']) ? SystemDate::toYmd($requestData['end_date']) /*POCOR-9947*/ : null;
         //POCOR-9635: end_date sent as "0000-00-00" or "1970-01-01" from disabled form field — fall back to academic period end_date
         if (empty($endDate) || $endDate === '1970-01-01' || $endDate === '0000-00-00') {
             if (!empty($academicPeriodId)) {
@@ -8410,8 +8490,8 @@ class InstitutionsController extends AppController
             if(!$student_transfer_reason_id){
                 return ['error' => 'no student_transfer_reason_id'];
             }
-            $startDate = !empty($requestData['start_date']) ? date('Y-m-d', strtotime($requestData['start_date'])) : null;
-            $endDate = !empty($requestData['end_date']) ? date('Y-m-d', strtotime($requestData['end_date'])) : null;
+            $startDate = !empty($requestData['start_date']) ? SystemDate::toYmd($requestData['start_date']) /*POCOR-9947*/ : null;
+            $endDate = !empty($requestData['end_date']) ? SystemDate::toYmd($requestData['end_date']) /*POCOR-9947*/ : null;
 
             $institutionStudentTransfers = self::getDynamicTableInstance('institution_student_transfers');
             $datatocheck = [
@@ -8486,8 +8566,8 @@ class InstitutionsController extends AppController
                 return ['error' => 'no previous_institution_id'];
             }
 
-            $startDate = !empty($requestData['start_date']) ? date('Y-m-d', strtotime($requestData['start_date'])) : null;
-            $endDate = !empty($requestData['end_date']) ? date('Y-m-d', strtotime($requestData['end_date'])) : null;
+            $startDate = !empty($requestData['start_date']) ? SystemDate::toYmd($requestData['start_date']) /*POCOR-9947*/ : null;
+            $endDate = !empty($requestData['end_date']) ? SystemDate::toYmd($requestData['end_date']) /*POCOR-9947*/ : null;
 
             $institutionStaffTransfers = self::getDynamicTableInstance('institution_staff_transfers');
             $datatocheck = [
@@ -8593,11 +8673,11 @@ class InstitutionsController extends AppController
         $institutionPositionId = $requestData['institution_position_id'] ?? null;
             $staffTypeId = $requestData['staff_type_id'] ?? null;
             $fte = $requestData['fte'] ?? null;
-            $startDate = !empty($requestData['start_date']) ? date('Y-m-d', strtotime($requestData['start_date'])) : null;
-            $endDate = !empty($requestData['end_date']) ? date('Y-m-d', strtotime($requestData['end_date'])) : null;
-            $endYear = !empty($requestData['end_date']) ? date('Y', strtotime($requestData['end_date'])) : null;
+            $startDate = !empty($requestData['start_date']) ? SystemDate::toYmd($requestData['start_date']) /*POCOR-9947*/ : null;
+            $endDate = !empty($requestData['end_date']) ? SystemDate::toYmd($requestData['end_date']) /*POCOR-9947*/ : null;
+            $endYear = !empty($endDate) ? substr($endDate, 0, 4) : null; //POCOR-9947
             $staff_position_grade_id = (array_key_exists('staff_position_grade_id', $requestData)) ? $requestData['staff_position_grade_id'] : '';//POCOR-7238
-            $startYear = date('Y', strtotime($startDate));
+            $startYear = !empty($startDate) ? substr($startDate, 0, 4) : date('Y'); //POCOR-9947
             $is_homeroom = (array_key_exists('is_homeroom', $requestData)) ? $requestData['is_homeroom'] : 0; //POCOR-5070
 
             $institutionStaffs = self::getDynamicTableInstance('Institution.InstitutionStaff');
@@ -8766,6 +8846,10 @@ class InstitutionsController extends AppController
         if ($identityConflict instanceof Response) {
             return $identityConflict;
         }
+        $dobError = $this->invalidDateOfBirthResponse($requestData, $selectedUserId); //POCOR-9947
+        if ($dobError instanceof Response) {
+            return $dobError;
+        }
         $userData = $this->extractSecurityUserData($requestData, $userId, false, false, true);
         $studentOpenemisNo = (isset($requestData['student_openemis_no'])) ? $requestData['student_openemis_no'] : null;
         $guardianRelationId = (isset($requestData['guardian_relation_id'])) ? $requestData['guardian_relation_id'] : null;
@@ -8833,6 +8917,10 @@ class InstitutionsController extends AppController
         $identityConflict = $this->identityOwnedByAnotherUser($requestData, $selectedUserId);
         if ($identityConflict instanceof Response) {
             return $identityConflict;
+        }
+        $dobError = $this->invalidDateOfBirthResponse($requestData, $selectedUserId); //POCOR-9947
+        if ($dobError instanceof Response) {
+            return $dobError;
         }
         $userData = $this->extractSecurityUserData($requestData, $userId, false, false, true);
         $studentOpenemisNo = (array_key_exists('student_openemis_no', $requestData)) ? $requestData['student_openemis_no'] : null;
@@ -9242,7 +9330,13 @@ class InstitutionsController extends AppController
                 $maxValuePattern = ($maxStaffValue == null || $maxStaffValue == 0) ? $maxStaffDefault : $maxStaffValue;
 
 
-                $from = date('Y', strtotime($requestData['date_of_birth']));
+                //POCOR-9947: parse in the configured date_format; reject rather than fall back to 1970
+                $dateOfBirth = SystemDate::toYmd($requestData['date_of_birth']);
+                if ($dateOfBirth === null) {
+                    echo json_encode(['user_exist' => 0, 'status_code' => 400, 'message' => __('Invalid date of birth')]);
+                    die;
+                }
+                $from = (int)substr($dateOfBirth, 0, 4);
                 $to = date('Y');
                 $dateDiff = ($to - $from);
 
@@ -10405,6 +10499,31 @@ class InstitutionsController extends AppController
                 'text' => __('Cumulative GPA')
             ],
 
+        ];
+        $tabElements = $this->TabPermission->checkTabPermission($tabElements);
+
+        $this->set('tabElements', $tabElements);
+        $action = !is_null($action) ? $action : $this->request->getParam('action');
+        $this->set('selectedAction', $action);
+    }
+
+    /**
+     * POCOR-9956: Report Cards / Comments tabs under Performance > Report Cards
+     * @param string|null $action selected tab key
+     */
+    public function getReportCardTabElements($action = null)
+    {
+        $queryString = $this->getQueryString();
+        $encodedQueryString = $this->paramsEncode($queryString);
+        $tabElements = [
+            'ReportCardStatuses' => [
+                'url' => ['plugin' => $this->getPlugin(), 'controller' => $this->getName(), 'action' => 'ReportCardStatuses', 0 => 'index', 1 => $encodedQueryString],
+                'text' => __('Report Cards')
+            ],
+            'ReportCardComments' => [
+                'url' => ['plugin' => $this->getPlugin(), 'controller' => $this->getName(), 'action' => 'ReportCardComments', 0 => 'index', 1 => $encodedQueryString],
+                'text' => __('Comments')
+            ],
         ];
         $tabElements = $this->TabPermission->checkTabPermission($tabElements);
 

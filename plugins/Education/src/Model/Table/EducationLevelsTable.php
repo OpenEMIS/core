@@ -78,7 +78,7 @@ class EducationLevelsTable extends ControllerActionTable
 		// Academic period filter
 	    $EducationSystems = TableRegistry::getTableLocator()->get('Education.EducationSystems');
         $academicPeriodOptions = $this->EducationSystems->AcademicPeriods->getYearList(['isEditable' => true]);
-        $selectedAcademicPeriod = !is_null($serverRequest->getQuery('academic_period_id')) ?$serverRequest->getQuery('academic_period_id') : $this->EducationSystems->AcademicPeriods->getCurrent();
+        $selectedAcademicPeriod = !is_null($serverRequest->getQuery('academic_period_id')) ?$serverRequest->getQuery('academic_period_id') : $this->EducationSystems->AcademicPeriods->getCurrentYear();
         $this->controller->set(compact('academicPeriodOptions', 'selectedAcademicPeriod'));
         $where[$EducationSystems->aliasField('academic_period_id')] = $selectedAcademicPeriod;
 

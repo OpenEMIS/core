@@ -249,6 +249,7 @@ class ReportCardStatusesTable extends ControllerActionTable
 
     public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
+        $this->controller->getReportCardTabElements('ReportCardStatuses'); // POCOR-9956
         $this->field('openemis_no', ['sort' => ['field' => 'Users.openemis_no']]);
         $this->field('student_name', ['type' => 'integer', 'sort' => ['field' => 'Users.first_name']]);
         //$this->field('student_id', ['type' => 'hidden', 'sort' => ['field' => 'Users.first_name']]);

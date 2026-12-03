@@ -678,6 +678,23 @@ class InstitutionSubjectsTable extends ControllerActionTable
     public function viewAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $entity->class_name = implode(', ', (new Collection($entity->classes))->extract('name')->toArray());
+
+        //POCOR-9953 --start
+        // Current academic year only: hide students whose account is inactive (e.g. a
+        // merged duplicate), matching Classes view, Attendance and Gradebook.
+        // Past years unchanged. Display only - subject rows are not touched.
+        if (!empty($entity->subject_students)
+            && $this->AcademicPeriods->exists(['id' => $entity->academic_period_id, 'current' => 1])
+        ) {
+            $entity->subject_students = array_values(array_filter(
+                $entity->subject_students,
+                function ($student) {
+                    return empty($student->user) || (int)$student->user->status === 1;
+                }
+            ));
+        }
+        //POCOR-9953 --end
+
         $this->fields['students']['data']['students'] = $entity->subject_students;
         $this->fields['past_teachers']['data'] = $this->getPastTeachers($entity);
 

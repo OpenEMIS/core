@@ -36,7 +36,7 @@ var Workflow = {
 			$('.workflowtransition-event-description').html(jsonObj.event_description);
 			var assigneeUrl = $('.workflowtransition-assignee-id').attr('assignee-url');
 
-			Workflow.getTransitionAssigneeOptions(assigneeUrl, jsonObj.is_school_based, jsonObj.next_step_id, jsonObj.auto_assign_assignee);
+			Workflow.getTransitionAssigneeOptions(assigneeUrl, jsonObj.is_school_based, jsonObj.next_step_id, jsonObj.auto_assign_assignee, jsonObj.institution_id, jsonObj.record_id);
 			Workflow.resetError();
 			Workflow.toggleAssignee(jsonObj.assignee_required, 'transition');
 			Workflow.toggleComment(jsonObj.comment_required);
@@ -169,7 +169,7 @@ var Workflow = {
 
 	},
 
-	getTransitionAssigneeOptions: function(assigneeUrl, isSchoolBased, nextStepId, autoAssignAssignee) {
+	getTransitionAssigneeOptions: function(assigneeUrl, isSchoolBased, nextStepId, autoAssignAssignee, institutionId, recordId) {
 		var url = assigneeUrl;
 		//alert('assigneeUrl');
 		//alert(assigneeUrl);
@@ -179,7 +179,11 @@ var Workflow = {
 			data: {
 				is_school_based: isSchoolBased,
 				next_step_id: nextStepId,
-				auto_assign_assignee: autoAssignAssignee
+				auto_assign_assignee: autoAssignAssignee,
+				// POCOR-9940: the record's own institution/id, known reliably from the page
+				// itself - lets ajaxGetAssignees() skip guessing these from the Referer header.
+				institution_id: institutionId,
+				record_id: recordId
 			},
 			beforeSend: function(xhr) {
 				// always show loading when user click on submit button

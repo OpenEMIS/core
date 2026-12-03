@@ -232,9 +232,23 @@ class InstitutionStaffDutiesTable extends ControllerActionTable
             $entity->academic_period_id = $this->AcademicPeriods->getCurrent();
         }
         $staffOption = $this->getStaffList($entity);
+        //POCOR-9954: duties are per Year - list Years only (the default association list showed Terms too).
+        //An older record saved against a non-Year period keeps that value as an option so editing it
+        //does not silently change it.
+        $periodOptions = $this->AcademicPeriods->getYearList();
+        if (!empty($entity->academic_period_id) && !array_key_exists($entity->academic_period_id, $periodOptions)) {
+            $existing = $this->AcademicPeriods->find()
+                ->select([$this->AcademicPeriods->aliasField('id'), $this->AcademicPeriods->aliasField('name')])
+                ->where([$this->AcademicPeriods->aliasField('id') => $entity->academic_period_id])
+                ->first();
+            if (!empty($existing)) {
+                $periodOptions[$existing->id] = $existing->name;
+            }
+        }
         $this->field('academic_period_id', [
             'type' => 'select',
             'entity' => $entity,
+            'options' => $periodOptions,
             'onChangeReload' => true // POCOR-9878: reload the staff list for the selected period
         ]);
          $this->field('staff_duties_id', [
