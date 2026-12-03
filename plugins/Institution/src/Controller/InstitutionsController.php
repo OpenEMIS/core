@@ -10507,6 +10507,31 @@ class InstitutionsController extends AppController
         $this->set('selectedAction', $action);
     }
 
+    /**
+     * POCOR-9956: Report Cards / Comments tabs under Performance > Report Cards
+     * @param string|null $action selected tab key
+     */
+    public function getReportCardTabElements($action = null)
+    {
+        $queryString = $this->getQueryString();
+        $encodedQueryString = $this->paramsEncode($queryString);
+        $tabElements = [
+            'ReportCardStatuses' => [
+                'url' => ['plugin' => $this->getPlugin(), 'controller' => $this->getName(), 'action' => 'ReportCardStatuses', 0 => 'index', 1 => $encodedQueryString],
+                'text' => __('Report Cards')
+            ],
+            'ReportCardComments' => [
+                'url' => ['plugin' => $this->getPlugin(), 'controller' => $this->getName(), 'action' => 'ReportCardComments', 0 => 'index', 1 => $encodedQueryString],
+                'text' => __('Comments')
+            ],
+        ];
+        $tabElements = $this->TabPermission->checkTabPermission($tabElements);
+
+        $this->set('tabElements', $tabElements);
+        $action = !is_null($action) ? $action : $this->request->getParam('action');
+        $this->set('selectedAction', $action);
+    }
+
     public function ReportCardGpa()
     {
         $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Institution.ReportCardGpa']);

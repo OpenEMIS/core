@@ -864,7 +864,9 @@ class NavigationComponent extends Component
                     'Institutions.ReportCardArchives.view',//POCOR-8898
                     'Institutions.InstitutionStudentsReportCardsArchived',//POCOR-8898
                     'Institutions.InstitutionStudentsReportCardsArchived.index',//POCOR-8898
-                    'Institutions.InstitutionStudentsReportCardsArchived.view'//POCOR-8898
+                    'Institutions.InstitutionStudentsReportCardsArchived.view',//POCOR-8898
+                    'Institutions.ReportCardComments', // POCOR-9956
+                    'Institutions.Comments' // POCOR-9956
                 ],
             ],
             'Institutions.ReportCardGpa.index' => [
@@ -911,17 +913,8 @@ class NavigationComponent extends Component
                 'selected' => ['Institutions.ExaminationResults'],
             ],
 
-            'Institutions.ReportCards' => [
-                'title' => 'Report Cards',
-                'parent' => 'Institutions.Institutions.index',
-                'link' => false,
-            ],
-
-            'Institutions.ReportCardComments.index' => [
-                'title' => 'Comments',
-                'parent' => 'Institutions.ReportCards',
-                'selected' => ['Institutions.ReportCardComments', 'Institutions.Comments'],
-            ],
+            // POCOR-9956: Institutions > Report Cards > Comments navigation removed;
+            // Comments is now a tab under Performance > Report Cards.
 
             'Institutions.Appointment' => [
                 'title' => 'Appointments',
@@ -1848,7 +1841,7 @@ class NavigationComponent extends Component
                         // 'Institutions.VisitRequests', //POCOR-9059
                         'Institutions.StudentCompetencies',
                         'Institutions.Indexes.index',
-                        'Institutions.ReportCards'
+                        'Institutions.ReportCardStatuses.index' // POCOR-9956: replaces 'Institutions.ReportCards' (Report Cards + Comments tabs)
                     ];
 
                     $navigationParentList = $this->array_column($navigations, 'parent');
@@ -5129,7 +5122,10 @@ class NavigationComponent extends Component
                 // If roles are restricted, check permissions
                 if ($isRestricted) {
                     if (!$this->AccessControl->check($url, $rolesRestrictedTo)) {
-                        unset($navigations[$key]);
+                        // POCOR-9956: keep the item if the user can open its alternative page
+                        if (!$this->applyAlternativeLink($navigations, $key, $url, $rolesRestrictedTo)) {
+                            unset($navigations[$key]);
+                        }
                     }
                 }
             }
@@ -5142,6 +5138,35 @@ class NavigationComponent extends Component
                 unset($navigations[$link]);
             }
         }
+    }
+
+    /**
+     * POCOR-9956: when the user has no access to a menu item's page, point the item to
+     * an alternative page they can access instead of hiding it.
+     * e.g. Performance > Report Cards opens the Comments tab for roles that have
+     * Comments permission but not Statuses permission.
+     * @param array $navigations navigation list (passed by reference)
+     * @param string $key navigation key
+     * @param array $url navigation url that failed the permission check
+     * @param array $roles roles to check against
+     * @return bool true if the alternative link was applied
+     */
+    private function applyAlternativeLink(array &$navigations, $key, array $url, $roles)
+    {
+        // Non-academic institutions never reach here for Report Cards: checkClassification() removes it first.
+        $alternativeActions = [
+            'Institutions.ReportCardStatuses.index' => 'ReportCardComments',
+        ];
+        if (!isset($alternativeActions[$key])) {
+            return false;
+        }
+        $alternativeUrl = $url;
+        $alternativeUrl['action'] = $alternativeActions[$key];
+        if (!$this->AccessControl->check($alternativeUrl, $roles)) {
+            return false;
+        }
+        $navigations[$key]['params']['action'] = $alternativeActions[$key];
+        return true;
     }
 
     public function checkPermissionsOld(array &$navigations)

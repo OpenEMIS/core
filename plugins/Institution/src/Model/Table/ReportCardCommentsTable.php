@@ -39,6 +39,7 @@ class ReportCardCommentsTable extends ControllerActionTable
 
     public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
+        $this->controller->getReportCardTabElements('ReportCardComments'); // POCOR-9956
         $this->fields['class_number']['visible'] = false;
         $this->fields['institution_shift_id']['visible'] = false;
         $this->fields['staff_id']['visible'] = false;
