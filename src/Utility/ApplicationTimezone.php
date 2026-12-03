@@ -120,7 +120,11 @@ class ApplicationTimezone
         if ($identifier === '') {
             return 'UTC';
         }
-        if (in_array($identifier, timezone_identifiers_list(), true)) {
+        //POCOR-9929: include backward-compatible names (US/Eastern, US/Pacific, Canada/Atlantic...).
+        // Several Time Zone dropdown options use them; without ALL_WITH_BC they silently fell back
+        // to UTC here while Laravel (AppServiceProvider::applySystemTimezone) accepted them, so the
+        // two apps ran in different time zones (e.g. webhook jobs held 5 hours for US/Eastern).
+        if (in_array($identifier, timezone_identifiers_list(\DateTimeZone::ALL_WITH_BC), true)) {
             return $identifier;
         }
 
