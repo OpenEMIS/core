@@ -2771,281 +2771,208 @@ class StudentsTable extends ControllerActionTable
     }
 
     // For Dashboard (Home Page and Institution Dashboard page)
+    // POCOR-9951: rewritten. The previous version joined institution_students on
+    // student_id + academic_period_id only (no institution / status / grade), so a
+    // student holding another enrolment row in the same period (e.g. at another
+    // school) fanned out into several rows; distinct(student_id) became a MySQL
+    // GROUP BY that kept an arbitrary row, putting students under a grade the
+    // institution does not offer (e.g. "Infant Age 5") and dropping them from their
+    // real grade. Its present/absent roll-up also converted absences into "present"
+    // (broken period check) and ignored the student_id filter of the personal
+    // dashboard. Counts now follow the Student Attendances page: the student's
+    // class grade, today's marked class/grade only, Late counted as Present + Late.
     public function getNumberOfStudentsByAttendanceType($params = [])
     {
         $conditions = isset($params['conditions']) ? $params['conditions'] : [];
-        $_conditions = [];
-        foreach ($conditions as $key => $value) {
-            $_conditions[$this->getAlias() . '.' . $key] = $value;
+        $institutionId = isset($conditions['institution_id']) ? $conditions['institution_id'] : null;
+        $studentId = isset($conditions['student_id']) ? $conditions['student_id'] : null;
+        $currentYearId = $this->AcademicPeriods->getCurrent();
+        $today = date('Y-m-d');
+
+        $dataSet = [
+            'Present' => ['name' => __('Present'), 'data' => []],
+            'Absent' => ['name' => __('Absent'), 'data' => []],
+            'Late' => ['name' => __('Late'), 'data' => []],
+        ];
+        $params['options']['subtitle'] = ['text' => __('For Today')];
+        $params['options']['xAxis']['categories'] = [];
+        $params['dataSet'] = $dataSet;
+
+        if (empty($institutionId) || empty($currentYearId)) {
+            return $params;
         }
 
-        $AcademicPeriod = $this->AcademicPeriods;
-        $currentYearId = $AcademicPeriod->getCurrent();
-
-        if (!empty($currentYearId)) {
-            $currentYear = $AcademicPeriod->get($currentYearId, ['fields' => 'name'])->name;
-        } else {
-            $currentYear = __('Not Defined');
-        }
-
-        $studentAttendanceMarkedRecords = TableRegistry::getTableLocator()->get('Attendance.StudentAttendanceMarkedRecords');
-        // $where = [
-        //     'student_attendance_marked_records.date' => date('Y-m-d'),
-        //     'student_attendance_marked_records.academic_period_id' => $currentYearId,
-        //     'student_attendance_marked_records.institution_id' => $conditions['institution_id'],
-        //     'educationGrades.id IS NOT NULL',
-        // ];
-        // if(isset($conditions['student_id'])){
-        //     unset($where['student_attendance_marked_records.academic_period_id']);
-        //     $where['InstitutionStudents.student_id'] =  $conditions['student_id'];
-        // }
-        $StudentAttendancesRecords = $studentAttendanceMarkedRecords->find('all')
+        // 1. Class + grade (+ subject) combinations whose attendance was marked today,
+        //    with the number of marked slots for each. subject_id = 0 rows are periods.
+        $MarkedRecords = TableRegistry::getTableLocator()->get('Attendance.StudentAttendanceMarkedRecords');
+        $markedQuery = $MarkedRecords->find();
+        $markedRows = $markedQuery
             ->select([
-                'education_grade' => 'educationGrades.name',
-                'education_grade_id' => 'educationGrades.id',
-                'period' => $studentAttendanceMarkedRecords->aliasField('period'),
-                'student_id' => 'InstitutionClassesStudents.student_id',
-                'institution_class_id' => 'InstitutionClassesStudents.institution_class_id',
+                'institution_class_id' => $MarkedRecords->aliasField('institution_class_id'),
+                'education_grade_id' => $MarkedRecords->aliasField('education_grade_id'),
+                'subject_id' => $MarkedRecords->aliasField('subject_id'),
+                'marked_slots' => $markedQuery->func()->count('*'),
             ])
-            ->innerJoin(
-                ['InstitutionClasses' => 'institution_classes'],
-                [
-                    'InstitutionClasses.id = ' . $studentAttendanceMarkedRecords->aliasField('institution_class_id')
-                ]
-            )
-            ->innerJoin(
-                ['InstitutionClassesStudents' => 'institution_class_students'],
-                [
-                    'InstitutionClassesStudents.institution_class_id = InstitutionClasses.id '
-                ]
-            ) //POCOR-8165 - Update order by fields for sorting
-            ->innerJoin(
-                ['InstitutionStudents' => 'institution_students'],
-                [
-                    'InstitutionStudents.student_id = InstitutionClassesStudents.student_id ',
-                    'InstitutionStudents.academic_period_id = InstitutionClassesStudents.academic_period_id ',
-                    'InstitutionClassesStudents.student_status_id = 1'
-                ]
-            )
-            ->innerJoin(
-                ['educationGrades' => 'education_grades'],
-                [
-                    'educationGrades.id = InstitutionStudents.education_grade_id '
-                ]
-            ) //POCOR-8165 - Update order by fields for sorting
-            ->innerJoin(
-                ['education_programmes' => 'education_programmes'],
-                [
-                    'educationGrades.education_programme_id = education_programmes.id '
-                ]
-            )
-            ->innerJoin(
-                ['education_cycles' => 'education_cycles'],
-                [
-                    'education_programmes.education_cycle_id = education_cycles.id '
-                ]
-            )
-            ->innerJoin(
-                ['education_levels' => 'education_levels'],
-                [
-                    'education_cycles.education_level_id = education_levels.id '
-                ]
-            )
             ->where([
-                $studentAttendanceMarkedRecords->aliasField('date') => date('Y-m-d'),
-                $studentAttendanceMarkedRecords->aliasField('academic_period_id') => $currentYearId,
-                $studentAttendanceMarkedRecords->aliasField('institution_id') => $conditions['institution_id'],
-                'educationGrades.id IS NOT NULL',
+                $MarkedRecords->aliasField('institution_id') => $institutionId,
+                $MarkedRecords->aliasField('academic_period_id') => $currentYearId,
+                $MarkedRecords->aliasField('date') => $today,
+                $MarkedRecords->aliasField('no_scheduled_class') => 0, //POCOR-9609: no class held, nothing to count
             ])
-            ->distinct(['InstitutionClassesStudents.student_id']) //POCOR-7019
-            ->order([
-                'education_levels.order' => 'ASC',
-                'education_cycles.order' => 'ASC',
-                'education_programmes.order' => 'ASC',
-                'educationGrades.order' => 'ASC'
-            ]) //POCOR-8165 - Update order by fields for sorting
+            ->group([
+                $MarkedRecords->aliasField('institution_class_id'),
+                $MarkedRecords->aliasField('education_grade_id'),
+                $MarkedRecords->aliasField('subject_id'),
+            ])
+            ->enableHydration(false)
             ->toArray();
-        $periodId = array(1, 2);
-        foreach ($StudentAttendancesRecords as $key => $record) {
 
-            $InstitutionStudentAbsenceDetails = TableRegistry::getTableLocator()->get('Institution.InstitutionStudentAbsenceDetails');
-            //POCOR-7050 start
-            $configVal = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
-            $configData = $configVal->find()->select(['val' => $configVal->aliasField('value')])->where([$configVal->aliasField('code') => 'calculate_daily_attendance'])->first();
-            $configOption = $configData['val'];
-            if ($configOption == 2) {
-                // $StudentAttendancesData = $InstitutionStudentAbsenceDetails->find('all')
-                //     ->select([
-                //         'student_id' => 'institution_student_absence_details.student_id',
-                //         'period' => 'institution_student_absence_details.period',
-                //         'class_id' => 'institution_student_absence_details.institution_class_id',
-                //         'present' => '(IF(institution_student_absence_details.absence_type_id IS NULL OR institution_student_absence_details.absence_type_id = 3,1,0))',
-                //         'absent' => '(IF(institution_student_absence_details.absence_type_id IN (1,2),1,0))',
-                //         'late' => '(IF(institution_student_absence_details.absence_type_id = 3, 1,0))',
-                //     ])->innerJoin(["(SELECT value from config_items WHERE code = 'calculate_daily_attendance') attendance_config"])
-                //     ->where([
-                //         'institution_student_absence_details.date' => date('Y-m-d'),
-                //         //'institution_student_absence_details.period' => $record->period,
-                //         'institution_student_absence_details.student_id' => $record->student_id,
-                //         $InstitutionStudentAbsenceDetails->aliasField('period IN') => $periodId,
-                //     ])->group([$InstitutionStudentAbsenceDetails->aliasField('student_id'), $InstitutionStudentAbsenceDetails->aliasField('absence_type_id')])
-                //     ->toArray();
-                //POCOR-8763[START]
-                $StudentAttendancesData = $InstitutionStudentAbsenceDetails->find()
-                    ->select([
-                        'student_id' => $InstitutionStudentAbsenceDetails->aliasField('student_id'),
-                        'period' => $InstitutionStudentAbsenceDetails->aliasField('period'),
-                        'class_id' => $InstitutionStudentAbsenceDetails->aliasField('institution_class_id'),
-                        'present' => new \Cake\Database\Expression\QueryExpression(
-                            'IF(absence_type_id IS NULL OR absence_type_id = 3, 1, 0)'
-                        ),
-                        'absent' => new \Cake\Database\Expression\QueryExpression(
-                            'IF(absence_type_id IN (1, 2), 1, 0)'
-                        ),
-                        'late' => new \Cake\Database\Expression\QueryExpression(
-                            'IF(absence_type_id = 3, 1, 0)'
-                        ),
-                    ])
-                    ->join([
-                        'attendance_config' => [
-                            'table' => new \Cake\Database\Expression\QueryExpression(
-                                "(SELECT value FROM config_items WHERE code = 'calculate_daily_attendance')"
-                            ),
-                            'type' => 'INNER',
-                            'conditions' => []
-                        ],
-                    ])
-                    ->where([
-                        $InstitutionStudentAbsenceDetails->aliasField('date') => date('Y-m-d'),
-                        $InstitutionStudentAbsenceDetails->aliasField('student_id') => $record->student_id,
-                        $InstitutionStudentAbsenceDetails->aliasField('period IN') => $periodId,
-                    ])
-                    ->group([
-                        $InstitutionStudentAbsenceDetails->aliasField('student_id'),
-                        $InstitutionStudentAbsenceDetails->aliasField('absence_type_id')
-                    ])
-                    ->toArray();
-                //POCOR-8763[END]
-
-            } else {
-                // $StudentAttendancesData = $InstitutionStudentAbsenceDetails->find('all')
-                //     ->select([
-                //         'student_id' => 'institution_student_absence_details.student_id',
-                //         'class_id' => 'institution_student_absence_details.institution_class_id',
-                //         'present' => '(IF(institution_student_absence_details.absence_type_id IS NULL OR institution_student_absence_details.absence_type_id = 3,1,0))',
-                //         'absent' => '(IF(institution_student_absence_details.absence_type_id IN (1,2),1,0))',
-                //         'late' => '(IF(institution_student_absence_details.absence_type_id = 3, 1,0))',
-
-                //     ])->innerJoin(["(SELECT value from config_items WHERE code = 'calculate_daily_attendance') attendance_config"])
-                //     ->where([
-                //         'institution_student_absence_details.date' => date('Y-m-d'),
-                //         // 'institution_student_absence_details.period' => $record->period,
-                //         'institution_student_absence_details.student_id' => $record->student_id,
-                //     ])->group([$InstitutionStudentAbsenceDetails->aliasField('student_id')])->toArray();
-
-                //POCOR-8763[START]
-                $StudentAttendancesData = $InstitutionStudentAbsenceDetails->find()
-                    ->select([
-                        'student_id' => $InstitutionStudentAbsenceDetails->aliasField('student_id'),
-                        'class_id' => $InstitutionStudentAbsenceDetails->aliasField('institution_class_id'),
-                        'present' => new \Cake\Database\Expression\QueryExpression(
-                            'IF(absence_type_id IS NULL OR absence_type_id = 3, 1, 0)'
-                        ),
-                        'absent' => new \Cake\Database\Expression\QueryExpression(
-                            'IF(absence_type_id IN (1, 2), 1, 0)'
-                        ),
-                        'late' => new \Cake\Database\Expression\QueryExpression(
-                            'IF(absence_type_id = 3, 1, 0)'
-                        ),
-                    ])
-                    ->join([
-                        'attendance_config' => [
-                            'table' => new \Cake\Database\Expression\QueryExpression(
-                                "(SELECT value FROM config_items WHERE code = 'calculate_daily_attendance')"
-                            ),
-                            'type' => 'INNER',
-                            'conditions' => []
-                        ],
-                    ])
-                    ->where([
-                        $InstitutionStudentAbsenceDetails->aliasField('date') => date('Y-m-d'),
-                        $InstitutionStudentAbsenceDetails->aliasField('student_id') => $record->student_id,
-                    ])
-                    ->group([
-                        $InstitutionStudentAbsenceDetails->aliasField('student_id')
-                    ])
-                    ->toArray();
-                //POCOR-8763[END]
-
-
-            }
-            //POCOR-7050 end
-
-            $StudentAttendances[$record->education_grade_id][] = array('attendance' => $StudentAttendancesData, 'education_grade_id' => $record->education_grade_id, 'education_grade' => $record->education_grade, 'institution_class_id' => $record->institution_class_id, 'student_id' => $record->student_id);
+        if (empty($markedRows)) {
+            return $params;
         }
 
-        $attendanceData = [];
+        $classIds = array_values(array_unique(array_column($markedRows, 'institution_class_id')));
 
-        $dataSet['Present'] = ['name' => __('Present'), 'data' => []];
-        $dataSet['Absent'] = ['name' => __('Absent'), 'data' => []];
-        $dataSet['Late'] = ['name' => __('Late'), 'data' => []];
-
-        foreach ($StudentAttendances as $key => $attendances) {
-
-            // START: POCOR-6382
-            // $total_present = $total_absent = $total_late = 0;
-            $total_absent = $total_late = 0;
-            $total_present = 0; //POCOR-6900 changed value from -1 to 0 as due to -1 it was not displaying grades bases attendance
-            // END: POCOR-6382
-
-            foreach ($attendances as $key => $attendance) {
-                $attendanceData[$attendance['education_grade_id']] = $attendance['education_grade'];
-                $checkstudent = $InstitutionStudentAbsenceDetails->find()->select(['period' => $InstitutionStudentAbsenceDetails->aliasField('period')])->where([$InstitutionStudentAbsenceDetails->aliasField('student_id') => $attendance['student_id'], $InstitutionStudentAbsenceDetails->aliasField('education_grade_id') => $attendance['education_grade_id'], $InstitutionStudentAbsenceDetails->aliasField('institution_class_id') => $attendance['institution_class_id'], $InstitutionStudentAbsenceDetails->aliasField('date') => date('Y-m-d')])->toArray();
-                $periodCount = count($checkstudent);
-                $checkdata = $studentAttendanceMarkedRecords->find()->select(['institution_class_id' => $studentAttendanceMarkedRecords->aliasField('institution_class_id')])->where([$studentAttendanceMarkedRecords->aliasField('period') => 1, $studentAttendanceMarkedRecords->aliasField('period') => 2, $studentAttendanceMarkedRecords->aliasField('institution_class_id') => $attendance['institution_class_id']])->toArray();
-                if (!empty($attendance['attendance'])) {
-                    foreach ($attendance['attendance'] as $key => $markAttendanceData) {
-                        //add these if else condition for dashboard count data //POCOR-7050
-                        if ($configOption == 2 && $periodCount == 1 && !empty($checkdata)) {
-                            $total_present = $markAttendanceData->present + $total_present;
-                            $absent = $markAttendanceData->absent;
-                            $total_present = $total_present + $absent;
-                            $total_late = $markAttendanceData->late + $total_late;
-                        } elseif ($configOption == 2 && $periodCount == 2 && !empty($checkdata)) {
-                            $total_present = $markAttendanceData->present + $total_present;
-                            $total_absent = $markAttendanceData->absent + $total_absent;
-                            $total_late = $markAttendanceData->late + $total_late;
-                        } elseif ($configOption == 2 && $periodCount == 0 && !empty($checkdata)) {
-                            $total_present = $markAttendanceData->present + $total_present;
-                            $total_absent = $markAttendanceData->absent + $total_absent;
-                            $total_late = $markAttendanceData->late + $total_late;
-                        } elseif ($configOption == 2 && $periodCount == 1 && empty($checkdata)) {
-                            $total_present = $markAttendanceData->present + $total_present;
-                            $total_absent = $markAttendanceData->absent + $total_absent;
-                            $total_late = $markAttendanceData->late + $total_late;
-                        } else {
-                            $total_present = $markAttendanceData->present + $total_present;
-                            $total_absent = $markAttendanceData->absent + $total_absent;
-                            $total_late = $markAttendanceData->late + $total_late;
-                        }
-                    }
-                } else {
-                    $total_present = $total_present + 1;
-                }
-                foreach ($dataSet as $dkey => $dvalue) {
-                    if (!array_key_exists($attendance['education_grade_id'], $dataSet[$dkey]['data'])) {
-                        $dataSet[$dkey]['data'][$attendance['education_grade_id']] = 0;
-                    }
-                }
-
-                $dataSet['Present']['data'][$attendance['education_grade_id']] = $total_present;
-                $dataSet['Absent']['data'][$attendance['education_grade_id']] = $total_absent;
-                $dataSet['Late']['data'][$attendance['education_grade_id']] = $total_late;
-            }
+        // 2. Enrolled students of those classes. The grade comes from the class
+        //    student record (same as the Student Attendances page).
+        $statuses = TableRegistry::getTableLocator()->get('Student.StudentStatuses')->findCodeList();
+        $ClassStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionClassStudents');
+        $studentWhere = [
+            $ClassStudents->aliasField('academic_period_id') => $currentYearId,
+            $ClassStudents->aliasField('institution_class_id IN') => $classIds,
+            $ClassStudents->aliasField('student_status_id') => $statuses['CURRENT'],
+        ];
+        if (!empty($studentId)) {
+            $studentWhere[$ClassStudents->aliasField('student_id')] = $studentId;
         }
-        // $params['options']['subtitle'] = array('text' => 'For Year '. $currentYear);
-        $params['options']['subtitle'] = array('text' => __('For Today'));
-        $params['options']['xAxis']['categories'] = array_values($attendanceData);
+
+        // Same roster rule as the Student Attendances page
+        // (StudentAttendancesTable::getAttendanceBasicQuery / getAttendanceDailyQueryWithDayCondition):
+        // the class placement only counts if the student has an Enrolled record at this
+        // institution, for the class grade, covering today. Stale placements (e.g. the
+        // student is now enrolled at another school) are left out.
+        $InstitutionStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionStudents');
+        $currentEnrolment = $InstitutionStudents->find()
+            ->select(['enrolled' => 1])
+            ->where([
+                $InstitutionStudents->aliasField('student_id') . ' = ' . $ClassStudents->aliasField('student_id'),
+                $InstitutionStudents->aliasField('education_grade_id') . ' = ' . $ClassStudents->aliasField('education_grade_id'),
+                $InstitutionStudents->aliasField('institution_id') => $institutionId,
+                $InstitutionStudents->aliasField('academic_period_id') => $currentYearId,
+                $InstitutionStudents->aliasField('student_status_id') => $statuses['CURRENT'],
+                $InstitutionStudents->aliasField('start_date <=') => $today,
+                'OR' => [
+                    $InstitutionStudents->aliasField('end_date IS') => null,
+                    $InstitutionStudents->aliasField('end_date >=') => $today,
+                ],
+            ]);
+
+        $classStudents = $ClassStudents->find()
+            ->select([
+                'student_id' => $ClassStudents->aliasField('student_id'),
+                'institution_class_id' => $ClassStudents->aliasField('institution_class_id'),
+                'education_grade_id' => $ClassStudents->aliasField('education_grade_id'),
+                'education_grade_name' => 'DashboardGrades.name',
+            ])
+            ->innerJoin(['DashboardGrades' => 'education_grades'], [
+                'DashboardGrades.id = ' . $ClassStudents->aliasField('education_grade_id')
+            ])
+            ->innerJoin(['DashboardProgrammes' => 'education_programmes'], [
+                'DashboardProgrammes.id = DashboardGrades.education_programme_id'
+            ])
+            ->innerJoin(['DashboardCycles' => 'education_cycles'], [
+                'DashboardCycles.id = DashboardProgrammes.education_cycle_id'
+            ])
+            ->innerJoin(['DashboardLevels' => 'education_levels'], [
+                'DashboardLevels.id = DashboardCycles.education_level_id'
+            ])
+            ->where($studentWhere)
+            ->where(function ($exp) use ($currentEnrolment) {
+                return $exp->exists($currentEnrolment);
+            })
+            ->order([
+                'DashboardLevels.order' => 'ASC',
+                'DashboardCycles.order' => 'ASC',
+                'DashboardProgrammes.order' => 'ASC',
+                'DashboardGrades.order' => 'ASC',
+            ]) //POCOR-8165 - keep education structure ordering
+            ->enableHydration(false)
+            ->toArray();
+
+        if (empty($classStudents)) {
+            return $params;
+        }
+
+        // 3. Today's absence / late slots per student and class, in one query.
+        $absenceCodes = TableRegistry::getTableLocator()->get('Institution.AbsenceTypes')->getCodeList(); // id => code
+        $AbsenceDetails = TableRegistry::getTableLocator()->get('Institution.InstitutionStudentAbsenceDetails');
+        $absenceQuery = $AbsenceDetails->find();
+        $absenceWhere = [
+            $AbsenceDetails->aliasField('institution_id') => $institutionId,
+            $AbsenceDetails->aliasField('academic_period_id') => $currentYearId,
+            $AbsenceDetails->aliasField('date') => $today,
+            $AbsenceDetails->aliasField('institution_class_id IN') => $classIds,
+        ];
+        if (!empty($studentId)) {
+            $absenceWhere[$AbsenceDetails->aliasField('student_id')] = $studentId;
+        }
+        $absenceRows = $absenceQuery
+            ->select([
+                'student_id' => $AbsenceDetails->aliasField('student_id'),
+                'institution_class_id' => $AbsenceDetails->aliasField('institution_class_id'),
+                'absence_type_id' => $AbsenceDetails->aliasField('absence_type_id'),
+                'slots' => $absenceQuery->func()->count('*'),
+            ])
+            ->where($absenceWhere)
+            ->group([
+                $AbsenceDetails->aliasField('student_id'),
+                $AbsenceDetails->aliasField('institution_class_id'),
+                $AbsenceDetails->aliasField('absence_type_id'),
+            ])
+            ->enableHydration(false)
+            ->toArray();
+
+        // 4. Subject-based marking: a student only has records for the subjects they
+        //    take, so only those subjects count towards their marked slots
+        //    (same as the page, which lists institution_subject_students per subject).
+        $subjectEnrolments = [];
+        $markedSubjectIds = array_values(array_unique(array_filter(array_map('intval', array_column($markedRows, 'subject_id')))));
+        if (!empty($markedSubjectIds)) {
+            $SubjectStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents');
+            $subjectWhere = [
+                $SubjectStudents->aliasField('institution_class_id IN') => $classIds,
+                $SubjectStudents->aliasField('institution_subject_id IN') => $markedSubjectIds,
+            ];
+            if (!empty($studentId)) {
+                $subjectWhere[$SubjectStudents->aliasField('student_id')] = $studentId;
+            }
+            $subjectEnrolments = $SubjectStudents->find()
+                ->select([
+                    'student_id' => $SubjectStudents->aliasField('student_id'),
+                    'institution_class_id' => $SubjectStudents->aliasField('institution_class_id'),
+                    'institution_subject_id' => $SubjectStudents->aliasField('institution_subject_id'),
+                ])
+                ->where($subjectWhere)
+                ->distinct()
+                ->enableHydration(false)
+                ->toArray();
+        }
+
+        // 5. Count each student once, under their own class grade (see DashboardStudentAttendance).
+        $dailyConfig = TableRegistry::getTableLocator()->get('Configuration.ConfigItems')->value('calculate_daily_attendance');
+        $counts = \Institution\Utility\DashboardStudentAttendance::count(
+            $markedRows,
+            $classStudents,
+            $absenceRows,
+            $absenceCodes,
+            $dailyConfig,
+            $subjectEnrolments
+        );
+        foreach (['Present', 'Absent', 'Late'] as $series) {
+            $dataSet[$series]['data'] = $counts[$series];
+        }
+
+        $params['options']['xAxis']['categories'] = array_values($counts['grades']);
         $params['dataSet'] = $dataSet;
         return $params;
     }
