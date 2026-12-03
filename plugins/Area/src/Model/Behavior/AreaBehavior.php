@@ -190,36 +190,7 @@ class AreaBehavior extends Behavior {
 
 	public function getCurrent()
     {
-    	$AcademicPeriod = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
-        $query = $AcademicPeriod->find('all')
-                    ->select([$AcademicPeriod->aliasField('id')])
-                    ->where([
-                        $AcademicPeriod->aliasField('editable') => 1,
-                        $AcademicPeriod->aliasField('visible').' > 0',
-                        $AcademicPeriod->aliasField('current') => 1,
-                        $AcademicPeriod->aliasField('parent_id').' > 0',
-                    ])
-                    ->order(['start_date DESC']);
-        $countQuery = $query->count();
-        if ($countQuery > 0) {
-            $result = $query->first();
-            return $result->id;
-        } else {
-            $query = $AcademicPeriod->find('all')
-                    ->select([$AcademicPeriod->aliasField('id')])
-                    ->where([
-                        $AcademicPeriod->aliasField('editable') => 1,
-                        $AcademicPeriod->aliasField('visible').' > 0',
-                        $AcademicPeriod->aliasField('parent_id').' > 0',
-                    ])
-                    ->order(['start_date DESC']);
-            $countQuery = $query->count();
-            if ($countQuery > 0) {
-                $result = $query->first();
-                return $result->id;
-            } else {
-                return 0;
-            }
-        }
+        //POCOR-9954: delegate so a current Term resolves to its Year, like everywhere else
+        return TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods')->getCurrent();
     }
 }

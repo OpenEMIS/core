@@ -6204,13 +6204,8 @@ class InstitutionsController extends AppController
     function getShifts()
     {   //get current academic period
         $academic_periods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
-        $academic_periods_result = $academic_periods
-            ->find()
-            ->select(['id', 'name'])
-            ->where(['current' => 1, 'visible' => 1])
-            ->first();
-
-        $academic_period_id = !empty($academic_periods_result) ? $academic_periods_result->id : 0;
+        //POCOR-9954: a Term and its Year can both be current; shifts are per Year
+        $academic_period_id = $academic_periods->getCurrent();
         $institutionId = $this->getInstitutionID();
         $shift = TableRegistry::getTableLocator()->get('Institution.InstitutionShifts');
         $shiftData = $shift->find('all',
