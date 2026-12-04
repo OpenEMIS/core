@@ -1,3 +1,6 @@
+### 5.29.1 - 2026-12-04
+- Bug Fixed: Core>Institution>Report Cards>Comments : Homeroom Teacher tab missing from Report Card>Comments page for Prinicipal despite having permissions
+
 ### 5.29.0 - 2026-12-03
 - Implemented: Develop changes to Institutions > Report Cards > Comments > Homeroom teacher tab to show Mark for individual subjects for each assessment period
 - Implemented: Develop changes to infrastructure reports
