@@ -533,6 +533,30 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
                                 editable: editable
                             });
                         }
+                        //POCOR-9959[START] the Principal side of this user must work like a Principal-only user:
+                        // with All Comments view, Principal and Homeroom Teacher tabs show for every class,
+                        // not only for the user's own homeroom class. Duplicate tabs are removed in finally().
+                        if (allCommentsViewRequired == 1) {
+                            if (principalCommentsRequired == 1) {
+                                editable = (angular.isObject(principalPermission) && principalPermission.length > 0 && principalEditCommentsRequired ==1) || isSuperAdmin || (angular.isObject(nonTeacherPermission) && nonTeacherPermission.length > 0 && principalEditCommentsRequired ==1) || (allCommentsEditRequired == 1) || (principalEditCommentsRequired ==1);
+                                tabs.push({
+                                    tabName: "Principal",
+                                    type: roles.PRINCIPAL,
+                                    education_subject_id: 0,
+                                    editable: editable
+                                });
+                            }
+                            if (homeroomTeacherCommentsRequired == 1) {
+                                editable = (angular.isObject(homeroomTeacherPermission) && homeroomTeacherPermission.length > 0 && homeroomTeacherEditCommentsRequired == 1) || isSuperAdmin || (angular.isObject(nonTeacherPermission) && nonTeacherPermission.length > 0 && homeroomTeacherEditCommentsRequired == 1) || (allCommentsEditRequired == 1) || (homeroomTeacherEditCommentsRequired == 1);
+                                tabs.push({
+                                    tabName: "Homeroom Teacher",
+                                    type: roles.HOMEROOM_TEACHER,
+                                    education_subject_id: 0,
+                                    editable: editable
+                                });
+                            }
+                        }
+                        //POCOR-9959[END]
                     }
                     //PRINCIPAL, HOMEROOM_TEACHER[END]
 
