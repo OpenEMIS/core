@@ -305,10 +305,6 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
         var homeroomTeacherPermission = {};
         var teacherPermission = {};
         var nonTeacherPermission = {};
-        //POCOR-9959[START] check roles by code, not by array position (role order is not guaranteed)
-        var userRoleCodes = angular.isArray(getCurrentUserRole) ? getCurrentUserRole : [];
-        var isPrincipalAndHomeroom = userRoleCodes.indexOf('PRINCIPAL') !== -1 && userRoleCodes.indexOf('HOMEROOM_TEACHER') !== -1;
-        //POCOR-9959[END]
         this.getEditPermissions(reportCardId, institutionId, classId, currentUserId)
             .then(function(response) {
                 // console.log('getEditPermissions svc==>>');
@@ -503,7 +499,7 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
                     //HOMEROOM_TEACHER[END]
 
                     //PRINCIPAL, HOMEROOM_TEACHER[START]
-                    if(isPrincipalAndHomeroom){ //POCOR-9959 initially: getCurrentUserRole[0] == 'PRINCIPAL' && getCurrentUserRole[1] == 'HOMEROOM_TEACHER'
+                    if((getCurrentUserRole[0] == 'PRINCIPAL' && getCurrentUserRole[1] == 'HOMEROOM_TEACHER')){
                     if ((principalCommentsRequired == 1 && homeroomTeacherCommentsRequired == 1 && teacherCommentsRequired == 1 && allSubjectViewRequired == 1 && isHomeRoomClass == 1)) { // Ehteram Code
                             // if (((allCommentsViewRequired == 1) && (allCommentsEditRequired == 1 && principalCommentsRequired == 1)) || (allCommentsViewRequired == 1)) {//POCOR-6800 add vm.allCommentsEditRequired //POCOR-6814
                                 editable = (angular.isObject(principalPermission) && principalPermission.length > 0 && principalEditCommentsRequired ==1) || isSuperAdmin || (angular.isObject(nonTeacherPermission) && nonTeacherPermission.length > 0 && principalEditCommentsRequired ==1) || (allCommentsEditRequired == 1) || (principalEditCommentsRequired ==1);//POCOR-8007 add principalEditCommentsRequired
@@ -1043,7 +1039,7 @@ function InstitutionsCommentsSvc($filter, $q, KdDataSvc, KdSessionSvc) {
                 //Teacher Case[END]
 
                 //PRINCIPAL,HOMEROOM_TEACHER[START]
-                if(isPrincipalAndHomeroom){ //POCOR-9959 initially: getCurrentUserRole[0] == 'PRINCIPAL' && getCurrentUserRole[1] == 'HOMEROOM_TEACHER'
+                if((getCurrentUserRole[0] == 'PRINCIPAL' && getCurrentUserRole[1] == 'HOMEROOM_TEACHER')){
                     if ((principalCommentsRequired == 1 && homeroomTeacherCommentsRequired == 1 && teacherCommentsRequired == 1)) { // Ehteram Code
                         subjects = response.data;
                         if (angular.isObject(subjects) && subjects.length > 0) {

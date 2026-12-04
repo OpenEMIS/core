@@ -264,9 +264,12 @@ function InstitutionCommentsController($scope, $anchorScroll, $filter, $q, Utils
             getCurrentUserRole = response.data;
             // console.log('getCurrentUserRole ctrl==>>>');
             // console.log(getCurrentUserRole);
-            //POCOR-9959 check roles by code in any position (initially only checked index 0 and 1)
-            var userRoleCodes = angular.isArray(getCurrentUserRole) ? getCurrentUserRole : [];
-            if(userRoleCodes.indexOf('PRINCIPAL') !== -1 && userRoleCodes.indexOf('HOMEROOM_TEACHER') !== -1){
+            if(getCurrentUserRole[0] == 'PRINCIPAL' && getCurrentUserRole[1] == 'HOMEROOM_TEACHER'){
+                if(vm.homeroomTeacherCommentsRequired == 0 && vm.principalEditCommentsRequired == 0){
+                    $scope.isHomeRoomClass = 0;
+                }
+            }
+            if(getCurrentUserRole[1] == 'PRINCIPAL' && getCurrentUserRole[0] == 'HOMEROOM_TEACHER'){
                 if(vm.homeroomTeacherCommentsRequired == 0 && vm.principalEditCommentsRequired == 0){
                     $scope.isHomeRoomClass = 0;
                 }
