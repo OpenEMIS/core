@@ -17,17 +17,23 @@ use Migrations\AbstractMigration;
  *    report). The join now also matches education_grade_id. The row is updated in place by
  *    name, so it keeps its id and its place in openemis_core_reports' `ORDER BY id` run order.
  *
- * 2. Custom report "Student Attendance per Programme and Gender" (only where it exists):
- *    institution / area / academic period names come from their own tables (no NULL rows),
- *    only dates inside the academic period are included, and grades are bucketed by grade
- *    code (as in the r5 version).
+ * 2. Custom report "Student Attendance per Programme and Gender" (only where it exists and
+ *    its filter has academic_period_id): institution / area / academic period names come
+ *    from their own tables (no NULL rows), only dates inside the academic period are
+ *    included, and grades are bucketed by grade code (as in the r5 version).
  *
- * 3. Current academic period: summary_student_attendances rows flagged as marked with no
- *    marked record for their grade are cleared, then the four attendance summary queries
- *    are run once, in their normal run order, to rebuild the summaries.
+ * 3. Current academic period clean-up, then the four attendance summary queries are run
+ *    once, in their normal run order, to rebuild the summaries:
+ *    - orphan rows the summary queries never remove: classes/grades no longer linked in
+ *      institution_class_grades, dates outside the academic period, academic_period_name
+ *      NULL, and dashboard rows with no class row behind them;
+ *    - summary_student_attendances rows flagged as marked with no marked record for their
+ *      grade.
  *
- * Backups: z_9949_report_queries, z_9949_reports, and the current period's rows
- * of summary_student_attendances / summary_area_institution_grade_attendances.
+ * Backups (created and filled once, kept when up() is re-run): z_9949_report_queries,
+ * z_9949_reports, and the current period's rows of summary_class_attendances,
+ * summary_student_attendances, summary_student_absences and
+ * summary_area_institution_grade_attendances. down() restores all of them.
  */
 class POCOR9949 extends AbstractMigration
 {
@@ -54,15 +60,30 @@ class POCOR9949 extends AbstractMigration
      */
     private const STALE_MARKED_CONDITION = 'ssa.`marked_attendance` = 1 AND NOT EXISTS (SELECT 1 FROM `student_attendance_marked_records` m WHERE m.`academic_period_id` = ssa.`academic_period_id` AND m.`institution_id` = ssa.`institution_id` AND m.`institution_class_id` = ssa.`class_id` AND m.`education_grade_id` = ssa.`education_grade_id` AND m.`date` = ssa.`attendance_date` AND m.`period` = ssa.`period_id` AND m.`subject_id` = ssa.`subject_id` AND m.`no_scheduled_class` = 0)';
 
+    /** Summary tables rebuilt for the current academic period (backed up and restored by down()). */
+    private const SUMMARY_TABLES = [
+        'summary_class_attendances',
+        'summary_student_attendances',
+        'summary_student_absences',
+        'summary_area_institution_grade_attendances',
+    ];
+
     public function up(): void
     {
-        $this->backup();
+        $currentPeriodId = $this->currentPeriodId();
+
+        $this->backup($currentPeriodId);
 
         $this->addGradeConditionToStudentAttendancesQuery();
         $this->updateCustomReport();
 
-        $this->withJobSqlMode(function () {
-            $this->clearStaleMarkedRows();
+        $this->withJobSqlMode(function () use ($currentPeriodId) {
+            if ($currentPeriodId === null) {
+                $this->getOutput()->writeln('<comment>POCOR-9949: no current academic period, summary clean-up skipped; the daily report run rebuilds the summaries.</comment>');
+            } else {
+                $this->clearOrphanRows($currentPeriodId);
+                $this->clearStaleMarkedRows($currentPeriodId);
+            }
             $this->regenerateSummaryTables();
         });
     }
@@ -73,29 +94,44 @@ class POCOR9949 extends AbstractMigration
         $this->execute('UPDATE `reports` r INNER JOIN `z_9949_reports` z ON z.`id` = r.`id` SET r.`query` = z.`query`, r.`modified_user_id` = z.`modified_user_id`, r.`modified` = z.`modified`');
 
         // Put the summary rows of the period the migration rebuilt back as they were.
-        foreach (['summary_student_attendances', 'summary_area_institution_grade_attendances'] as $table) {
+        foreach (self::SUMMARY_TABLES as $table) {
             $this->execute("DELETE t FROM `{$table}` t WHERE t.`academic_period_id` IN (SELECT DISTINCT z.`academic_period_id` FROM `z_9949_{$table}` z)");
             $this->execute("INSERT INTO `{$table}` SELECT * FROM `z_9949_{$table}`");
         }
 
-        $this->execute('DROP TABLE IF EXISTS `z_9949_report_queries`, `z_9949_reports`, `z_9949_summary_student_attendances`, `z_9949_summary_area_institution_grade_attendances`');
+        $backups = array_map(function ($table) {
+            return "`z_9949_{$table}`";
+        }, array_merge(['report_queries', 'reports'], self::SUMMARY_TABLES));
+        $this->execute('DROP TABLE IF EXISTS ' . implode(', ', $backups));
     }
 
-    private function backup(): void
+    private function currentPeriodId(): ?int
     {
-        $this->execute('DROP TABLE IF EXISTS `z_9949_report_queries`');
-        $this->execute('CREATE TABLE `z_9949_report_queries` LIKE `report_queries`');
-        $this->execute('INSERT INTO `z_9949_report_queries` SELECT * FROM `report_queries`');
+        $row = $this->fetchRow('SELECT ' . self::CURRENT_PERIOD_SQL . ' AS `id`');
 
-        $this->execute('DROP TABLE IF EXISTS `z_9949_reports`');
-        $this->execute('CREATE TABLE `z_9949_reports` LIKE `reports`');
-        $this->execute('INSERT INTO `z_9949_reports` SELECT * FROM `reports` WHERE `name` = ?', [self::REPORT_NAME]);
+        return isset($row['id']) ? (int)$row['id'] : null;
+    }
 
-        foreach (['summary_student_attendances', 'summary_area_institution_grade_attendances'] as $table) {
-            $this->execute("DROP TABLE IF EXISTS `z_9949_{$table}`");
-            $this->execute("CREATE TABLE `z_9949_{$table}` LIKE `{$table}`");
-            $this->execute("INSERT INTO `z_9949_{$table}` SELECT * FROM `{$table}` WHERE `academic_period_id` = " . self::CURRENT_PERIOD_SQL);
+    /**
+     * Backups are created and filled only once: when up() is re-run (e.g. on a test server
+     * after a refresh) the original data is kept, so down() can still restore it.
+     */
+    private function backup(?int $currentPeriodId): void
+    {
+        $this->backupTable('report_queries', '1 = 1');
+        $this->backupTable('reports', '`name` = ' . $this->getAdapter()->getConnection()->quote(self::REPORT_NAME));
+
+        if ($currentPeriodId !== null) {
+            foreach (self::SUMMARY_TABLES as $table) {
+                $this->backupTable($table, "`academic_period_id` = {$currentPeriodId}");
+            }
         }
+    }
+
+    private function backupTable(string $table, string $where): void
+    {
+        $this->execute("CREATE TABLE IF NOT EXISTS `z_9949_{$table}` LIKE `{$table}`");
+        $this->execute("INSERT INTO `z_9949_{$table}` SELECT * FROM `{$table}` WHERE {$where} AND NOT EXISTS (SELECT 1 FROM `z_9949_{$table}` z)");
     }
 
     /**
@@ -119,12 +155,58 @@ class POCOR9949 extends AbstractMigration
         }
     }
 
+    /**
+     * The report SQL uses :academic_period_id, which CustomReportBehavior::_sql() replaces only
+     * when the report's `filter` defines academic_period_id (that is what shows the Academic
+     * Period field). Without it the placeholder stays in the SQL and the report fails, so the
+     * query is only replaced when the filter has it.
+     */
     private function updateCustomReport(): void
     {
+        $report = $this->fetchRow('SELECT COUNT(*) AS `total`, SUM(`filter` LIKE \'%"academic_period_id"%\') AS `with_period` FROM `reports` WHERE `name` = ' . $this->getAdapter()->getConnection()->quote(self::REPORT_NAME));
+        if ((int)$report['total'] === 0) {
+            return;
+        }
+
         $this->execute(
-            'UPDATE `reports` SET `query` = JSON_OBJECT(\'Data\', JSON_OBJECT(\'sql\', ?, \'parameters\', JSON_ARRAY(\'academic_period_id\'))), `modified_user_id` = 1, `modified` = NOW() WHERE `name` = ?',
+            'UPDATE `reports` SET `query` = JSON_OBJECT(\'Data\', JSON_OBJECT(\'sql\', ?, \'parameters\', JSON_ARRAY(\'academic_period_id\'))), `modified_user_id` = 1, `modified` = NOW() '
+            . 'WHERE `name` = ? AND `filter` LIKE \'%"academic_period_id"%\'',
             [$this->customReportSql(), self::REPORT_NAME]
         );
+
+        if ((int)$report['with_period'] < (int)$report['total']) {
+            $this->getOutput()->writeln('<comment>POCOR-9949: report "' . self::REPORT_NAME . '" has no academic_period_id in its filter, its query was not changed -- check it manually.</comment>');
+        }
+    }
+
+    /**
+     * Current-period summary rows that the summary queries never update or remove, so they
+     * stay on the dashboard: rows of classes or grades no longer linked
+     * (institution_class_grades, e.g. a deleted class or a relinked grade), rows dated
+     * outside the academic period, and rows without an academic period name. Area/dashboard
+     * rows left without any class row behind them are removed too. Everything still valid is
+     * rebuilt by regenerateSummaryTables().
+     */
+    private function clearOrphanRows(int $periodId): void
+    {
+        $unlinked = function (string $classColumn, string $gradeColumn): string {
+            return "NOT EXISTS (SELECT 1 FROM `institution_class_grades` icg INNER JOIN `institution_classes` ic ON ic.`id` = icg.`institution_class_id` "
+                . "WHERE icg.`institution_class_id` = t.`{$classColumn}` AND icg.`education_grade_id` = t.`{$gradeColumn}` AND ic.`academic_period_id` = t.`academic_period_id`)";
+        };
+
+        $deletes = [
+            'summary_class_attendances' => "t.`date` NOT BETWEEN ap.`start_date` AND ap.`end_date` OR t.`academic_period_name` IS NULL OR " . $unlinked('institution_class_id', 'education_grade_id'),
+            'summary_student_attendances' => "t.`attendance_date` NOT BETWEEN ap.`start_date` AND ap.`end_date` OR t.`academic_period_name` IS NULL OR " . $unlinked('class_id', 'education_grade_id'),
+            'summary_student_absences' => "t.`date` NOT BETWEEN ap.`start_date` AND ap.`end_date` OR " . $unlinked('institution_class_id', 'education_grade_id'),
+            'summary_area_institution_grade_attendances' => "t.`attendance_date` NOT BETWEEN ap.`start_date` AND ap.`end_date` OR t.`academic_period_name` IS NULL "
+                . "OR NOT EXISTS (SELECT 1 FROM `summary_student_attendances` ssa WHERE ssa.`academic_period_id` = t.`academic_period_id` AND ssa.`institution_id` = t.`institution_id` "
+                . "AND ssa.`education_grade_id` = t.`education_grade_id` AND ssa.`attendance_date` = t.`attendance_date`)",
+        ];
+
+        foreach ($deletes as $table => $condition) {
+            $deleted = $this->execute("DELETE t FROM `{$table}` t INNER JOIN `academic_periods` ap ON ap.`id` = t.`academic_period_id` WHERE t.`academic_period_id` = {$periodId} AND ({$condition})");
+            $this->getOutput()->writeln("POCOR-9949: {$table}: {$deleted} orphan row(s) removed");
+        }
     }
 
     /**
@@ -133,16 +215,18 @@ class POCOR9949 extends AbstractMigration
      * row would not be overwritten by the rebuilt unmarked row (subject_id 0). Rows it cannot
      * rebuild are kept and reset to unmarked.
      */
-    private function clearStaleMarkedRows(): void
+    private function clearStaleMarkedRows(int $periodId): void
     {
-        $this->execute('DELETE ssa FROM `summary_student_attendances` ssa WHERE ssa.`academic_period_id` = ' . self::CURRENT_PERIOD_SQL . ' AND ' . self::STALE_MARKED_CONDITION
+        $deleted = $this->execute("DELETE ssa FROM `summary_student_attendances` ssa WHERE ssa.`academic_period_id` = {$periodId} AND " . self::STALE_MARKED_CONDITION
             . ' AND EXISTS (SELECT 1 FROM `summary_class_attendances` sca WHERE sca.`academic_period_id` = ssa.`academic_period_id` AND sca.`institution_class_id` = ssa.`class_id` AND sca.`education_grade_id` = ssa.`education_grade_id` AND sca.`date` = ssa.`attendance_date` AND sca.`period_id` = ssa.`period_id`)');
 
-        $this->execute('UPDATE `summary_student_attendances` ssa SET ssa.`marked_attendance` = 0, ssa.`unmarked_attendance` = 1, '
+        $reset = $this->execute('UPDATE `summary_student_attendances` ssa SET ssa.`marked_attendance` = 0, ssa.`unmarked_attendance` = 1, '
             . 'ssa.`present_female_count` = 0, ssa.`present_male_count` = 0, ssa.`present_total_count` = 0, '
             . 'ssa.`absent_female_count` = 0, ssa.`absent_male_count` = 0, ssa.`absent_total_count` = 0, '
             . 'ssa.`late_female_count` = 0, ssa.`late_male_count` = 0, ssa.`late_total_count` = 0 '
-            . 'WHERE ssa.`academic_period_id` = ' . self::CURRENT_PERIOD_SQL . ' AND ' . self::STALE_MARKED_CONDITION);
+            . "WHERE ssa.`academic_period_id` = {$periodId} AND " . self::STALE_MARKED_CONDITION);
+
+        $this->getOutput()->writeln("POCOR-9949: summary_student_attendances: {$deleted} stale marked row(s) removed for rebuild, {$reset} reset to unmarked");
     }
 
     /**
