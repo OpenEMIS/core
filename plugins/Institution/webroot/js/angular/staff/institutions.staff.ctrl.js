@@ -78,6 +78,7 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
     userCtrl.canSkipIdentity = false;
     userCtrl.isExternalSearchEnable = false;
     userCtrl.externalSearchSourceName = '';
+    userCtrl.identityExistsWarningEnabled = true; //POCOR-9958: identity-exists banner on External Search
     userCtrl.disableFields = {
         username: false,
         pasword: false
@@ -698,6 +699,7 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
         userCtrl.selectedUserData.institution_id = userCtrl.institutionId; // POCOR-8532
         // console.log(userCtrl.selectedUserData);
         directorySvc.goToInternalSearch(userCtrl);
+        directorySvc.showIdentityExistsWarning(userCtrl); //POCOR-9958
     };
 
     function goToExternalSearch () {
@@ -1053,6 +1055,7 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
         userCtrl.isInternalSearchSelected = true;
         userCtrl.isExternalSearchSelected = false;
         userCtrl.getUserData();
+        directorySvc.clearIdentityExistsWarning(userCtrl); //POCOR-9958
 
         if (userCtrl.isIdentityUserExist) {
             userCtrl.messageClass = '';
@@ -1071,6 +1074,7 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
         userCtrl.isInternalSearchSelected = false;
         userCtrl.isExternalSearchSelected = true;
         userCtrl.getUserData();
+        directorySvc.clearIdentityExistsWarning(userCtrl); //POCOR-9958
         userCtrl.disableFields = {
             username: false,
             password: false,
@@ -2388,6 +2392,7 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
                         });
                         userCtrl.isSearchResultEmpty = gridData.length === 0;
                         var totalRowCount = gridData.length === 0 ? 1 : gridData.length;
+                        directorySvc.showExternalIdentityExistsWarning(userCtrl, gridData); //POCOR-9958
                         return userCtrl.processExternalGridUserRecord(gridData, params, totalRowCount);
                     }, function (error) {
                         console.error(error);

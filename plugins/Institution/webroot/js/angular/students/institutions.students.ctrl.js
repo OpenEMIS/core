@@ -83,6 +83,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
     userCtrl.userData = {};
     userCtrl.isExternalSearchEnable = false;
     userCtrl.externalSearchSourceName = '';
+    userCtrl.identityExistsWarningEnabled = true; //POCOR-9958: identity-exists banner on External Search
     userCtrl.datepickerOptions = {
         showWeeks: false
     };
@@ -954,6 +955,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
         userCtrl.selectedUserData.userType = 'Student';
         userCtrl.selectedUserData.user_type_id = 1;
         directorySvc.goToInternalSearch(userCtrl);
+        directorySvc.showIdentityExistsWarning(userCtrl); //POCOR-9958
     };
 
     function goToExternalSearch () {
@@ -1265,9 +1267,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
         directorySvc.snapshotUserData(userCtrl);
         userCtrl.step = 'internal_search';
         userCtrl.internalGridOptions = null;
-        userCtrl.goToInternalSearch();
-
-        await checkUserAlreadyExistByIdentity(); // POCOR-8231 returned
+        userCtrl.goToInternalSearch(); //POCOR-9958: also shows the identity-exists warning
     }
 
     async function validateAdditionalDetails() {
@@ -1781,6 +1781,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
         userCtrl.isInternalSearchSelected = true;
         userCtrl.isExternalSearchSelected = false;
         userCtrl.getStudentData();
+        directorySvc.clearIdentityExistsWarning(userCtrl); //POCOR-9958
 
         if (userCtrl.isIdentityUserExist) {
             userCtrl.messageClass = '';
@@ -1799,6 +1800,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
         userCtrl.isInternalSearchSelected = false;
         userCtrl.isExternalSearchSelected = true;
         userCtrl.getStudentData();
+        directorySvc.clearIdentityExistsWarning(userCtrl); //POCOR-9958
         userCtrl.disableFields = {
             username: false,
             password: false
@@ -1810,6 +1812,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
         userCtrl.isInternalSearchSelected = false;
         userCtrl.isExternalSearchSelected = true;
         userCtrl.getStudentData();
+        directorySvc.clearIdentityExistsWarning(userCtrl); //POCOR-9958
         userCtrl.disableFields = {
             username: false,
             password: false
@@ -2574,6 +2577,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
                         });
                         userCtrl.isSearchResultEmpty = gridData.length === 0;
                         var totalRowCount = gridData.length === 0 ? 1 : gridData.length;
+                        directorySvc.showExternalIdentityExistsWarning(userCtrl, gridData); //POCOR-9958
                         return userCtrl.processExternalGridUserRecord(gridData, params, totalRowCount);
                     }, function (error) {
                         console.error(error);

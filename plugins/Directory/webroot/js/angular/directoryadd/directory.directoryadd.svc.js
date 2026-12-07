@@ -58,6 +58,9 @@ function DirectoryaddSvc($http, $q, $filter, KdOrmSvc, AggridLocaleSvc, AlertSvc
         checkUserAlreadyExistByIdentity: checkUserAlreadyExistByIdentity,
         checkUserAlreadyExistByIdentityWithoutWarning:checkUserAlreadyExistByIdentityWithoutWarning,
         checkUserExistByIdentity: checkUserExistByIdentity,
+        showIdentityExistsWarning: showIdentityExistsWarning, //POCOR-9958
+        showExternalIdentityExistsWarning: showExternalIdentityExistsWarning, //POCOR-9958
+        clearIdentityExistsWarning: clearIdentityExistsWarning, //POCOR-9958
         // checkUserDetailValidationBlocksHasError,
         // end user details function
 
@@ -613,6 +616,9 @@ function DirectoryaddSvc($http, $q, $filter, KdOrmSvc, AggridLocaleSvc, AlertSvc
 
     function goToExternalSearch(scope) {
         resetExternalSearchGrid(scope);
+        //POCOR-9958: drop any Internal Search warning; the external results decide afresh
+        clearIdentityExistsWarning(scope);
+        captureExternalSearchIdentity(scope);
         UtilsSvc.isAppendLoader(true);
         var externalSearchParams = {
             first_name: scope.selectedUserData.first_name,
@@ -1099,6 +1105,108 @@ function DirectoryaddSvc($http, $q, $filter, KdOrmSvc, AggridLocaleSvc, AlertSvc
         }
         return result.data.user_exist === 1;
     }
+    //POCOR-9958: Internal/External Search warning for an identity that already has a record.
+    //checkUserAlreadyExistByIdentity deliberately returns an empty message for that case
+    //(POCOR-8989 - the same endpoint also runs on Confirmation, where it is expected), so the
+    //text lives here and is only ever set while the wizard is on one of the two search steps.
+    //It only drives the banner: isIdentityUserExist is left alone because Directory uses it
+    //to disable Next (isNextButtonShouldDisable) and that behaviour must not change.
+    //a function, not a const: this service returns its API object near the top, so a const
+    //declared down here would still be in its TDZ when these helpers run.
+    function identityExistsWarning() {
+        return 'A record with this identity type and number already exists. The existing profile has been loaded. Please confirm that this is the intended person before proceeding.';
+    }
+
+    function clearIdentityExistsWarning(scope) {
+        if (scope.message === identityExistsWarning()) {
+            scope.message = '';
+            scope.messageClass = '';
+        }
+    }
+
+    //drop the banner as soon as the wizard leaves the search steps (Confirmation, Summary,
+    //Back to details...), so it never lingers elsewhere. Moving between the two search steps
+    //is handled by goToInternalSearch/goToExternalSearch, which clear and re-check.
+    //Registered once per wizard scope.
+    function watchIdentityExistsWarning(scope) {
+        if (!scope.identityExistsWarningWatch && typeof scope.$watch === 'function') {
+            scope.identityExistsWarningWatch = scope.$watch('step', function (step) {
+                if (step !== 'internal_search' && step !== 'external_search') {
+                    clearIdentityExistsWarning(scope);
+                }
+            });
+        }
+    }
+
+    function normaliseIdentityNumber(value) {
+        return (value === null || value === undefined ? '' : String(value)).trim().toUpperCase();
+    }
+
+    //External Search: what the operator typed, captured when the step opens. Some sources
+    //(UNHCR, OpenEMIS Core) null selectedUserData.identity_number while mapping their rows,
+    //so fall back to the snapshot taken on the details step (Student/Staff wizards).
+    function captureExternalSearchIdentity(scope) {
+        const current = scope.selectedUserData || {};
+        const snapshot = _userDataSnapshot || {};
+        scope.externalSearchIdentity = {
+            identity_type_id: current.identity_type_id || snapshot.identity_type_id,
+            identity_number: normaliseIdentityNumber(current.identity_number)
+                || normaliseIdentityNumber(snapshot.identity_number),
+        };
+    }
+
+    //Called by each External Search datasource with the mapped page of rows. Shows the
+    //warning when a returned record carries the typed identity number (and, when the source
+    //gives one, the same identity type). Only wizards that set identityExistsWarningEnabled
+    //(Student, Staff, Directory) take part, so Guardian Add is unchanged.
+    function showExternalIdentityExistsWarning(scope, rows) {
+        if (!scope.identityExistsWarningEnabled || !Array.isArray(rows)) {
+            return false;
+        }
+        const typed = scope.externalSearchIdentity || {};
+        if (!typed.identity_type_id || !typed.identity_number) {
+            return false;
+        }
+        const found = rows.some(function (row) {
+            return row
+                && normaliseIdentityNumber(row.identity_number) === typed.identity_number
+                && (!row.identity_type_id || String(row.identity_type_id) === String(typed.identity_type_id));
+        });
+        watchIdentityExistsWarning(scope);
+        if (found && scope.step === 'external_search' && !scope.isExternalSearchSelected) {
+            scope.messageClass = 'alert-warning';
+            scope.message = identityExistsWarning();
+        }
+        return found;
+    }
+
+    function showIdentityExistsWarning(scope) {
+        watchIdentityExistsWarning(scope);
+        clearIdentityExistsWarning(scope);
+
+        const userData = scope.selectedUserData || {};
+        const identityNumber = (userData.identity_number || '').toString().trim();
+        if (!userData.identity_type_id || !identityNumber) {
+            return $q.resolve(false);
+        }
+
+        return checkUserExistByIdentity({
+            'identity_type_id': userData.identity_type_id,
+            'identity_number': userData.identity_number,
+            'nationality_id': userData.nationality_id,
+        }).then(function (result) {
+            const exists = !!(result && result.data && Number(result.data.user_exist) === 1);
+            //the operator may have gone Back or picked a row while the request was in flight
+            if (exists && scope.step === 'internal_search' && !scope.isInternalSearchSelected) {
+                scope.messageClass = 'alert-warning';
+                scope.message = identityExistsWarning();
+            }
+            return exists;
+        }, function () {
+            return false;
+        });
+    }
+
     async function checkUserAlreadyExistByIdentityWithoutWarning(scope) {
         const userData = scope.selectedUserData;
         // console.log(scope);
@@ -1351,6 +1459,7 @@ function DirectoryaddSvc($http, $q, $filter, KdOrmSvc, AggridLocaleSvc, AlertSvc
                         });
                         var totalRowCount = response.data.total === 0 ? 1 : response.data.total;
                         scope.isSearchResultEmpty = gridData.length === 0;
+                        showExternalIdentityExistsWarning(scope, gridData); //POCOR-9958
                         return scope.processGridUserRecord(gridData, params, totalRowCount);
                     }, function (error) {
                         console.error(error);
