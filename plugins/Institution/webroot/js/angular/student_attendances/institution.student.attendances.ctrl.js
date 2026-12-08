@@ -240,7 +240,7 @@ function InstitutionStudentAttendancesController(
                     return InstitutionStudentAttendancesSvc.isMarkableSubjectAttendance(
                         vm.institutionId,
                         vm.selectedAcademicPeriod,
-                        vm.selectedClass,
+                        vm.configClassId(),
                         vm.selectedDay
                     );
                 }, vm.error)
@@ -265,7 +265,7 @@ function InstitutionStudentAttendancesController(
                         vm.isMarkableSubjectAttendance
                     );
                     return InstitutionStudentAttendancesSvc.getPeriodOptions(
-                        vm.selectedClass,
+                        vm.configClassId(),
                         vm.selectedAcademicPeriod,
                         vm.selectedDay,
                         vm.selectedEducationGrade,
@@ -283,7 +283,7 @@ function InstitutionStudentAttendancesController(
                     return InstitutionStudentAttendancesSvc.isMarkableAttendance(
                         vm.institutionId,
                         vm.selectedAcademicPeriod,
-                        vm.selectedClass,
+                        vm.configClassId(),
                         vm.selectedDay
                     );
                     //POCOR-8874 end
@@ -291,7 +291,22 @@ function InstitutionStudentAttendancesController(
                 //POCOR-8874 start
                 .then(function (isMarkable) {
                     vm.isMarkableAttendance = isMarkable; // Store the resolved value
+                    var classBefore = vm.selectedClass; // POCOR-9946
                     vm.updateAttendanceByList();
+                    // POCOR-9946: the mode has just become Subject and Class "All" was selected by
+                    // default - the subject list above was read for the previous class, reload it
+                    if (vm.selectedClass !== classBefore) {
+                        return InstitutionStudentAttendancesSvc.getSubjectOptions(
+                            vm.institutionId,
+                            vm.selectedClass,
+                            vm.selectedAcademicPeriod,
+                            vm.selectedDay,
+                            vm.selectedEducationGrade
+                        ).then(function (subjectListOptions) {
+                            vm.updateSubjectList(subjectListOptions, vm.isMarkableSubjectAttendance);
+                            return InstitutionStudentAttendancesSvc.getIsMarked(vm.getIsMarkedParams());
+                        });
+                    }
                     // console.log(
                     //     "Final isMarkableAttendance:",
                     //     vm.isMarkableAttendance
@@ -355,6 +370,52 @@ function InstitutionStudentAttendancesController(
         }
     });
 
+    // POCOR-9946: Attendance By: Subject offers an "All" option in the Class filter - the
+    // students of the selected subject, whatever their class. Never offered under Period,
+    // which always marks one real class.
+    var ALL_CLASSES = "all";
+
+    vm.isAllClasses = function () {
+        return vm.selectedClass === ALL_CLASSES;
+    };
+
+    // POCOR-9946: the attendance set-up lookups (attendance type, periods per day) need a real
+    // class - for "All" use the first real class of the list (the set-up is per grade).
+    vm.configClassId = function () {
+        if (!vm.isAllClasses()) {
+            return vm.selectedClass;
+        }
+        for (var i = 0; i < vm.classListOptions.length; i++) {
+            if (vm.classListOptions[i].id !== ALL_CLASSES) {
+                return vm.classListOptions[i].id;
+            }
+        }
+        return "";
+    };
+
+    // POCOR-9946: add the "All" option (first, when there is at least one real class) under
+    // Subject, and remove it under Period - falling back to the first real class if it was
+    // the selected one.
+    // selectAll: make "All" the selected class (reporter: "All" is the default Class when
+    // attendance is marked by Subject) - only when the class list is reloaded or the mode has
+    // just become Subject, so the user can still pick a single class afterwards.
+    vm.applyAllClassOption = function (selectAll) {
+        var realClasses = vm.classListOptions.filter(function (option) {
+            return option.id !== ALL_CLASSES;
+        });
+        if (vm.selectedAttendanceBy == "subject" && realClasses.length > 0) {
+            vm.classListOptions = [{ id: ALL_CLASSES, name: "All" }].concat(realClasses);
+            if (selectAll) {
+                vm.selectedClass = ALL_CLASSES;
+            }
+        } else {
+            vm.classListOptions = realClasses;
+            if (vm.isAllClasses()) {
+                vm.selectedClass = realClasses.length > 0 ? realClasses[0].id : "";
+            }
+        }
+    };
+
     // error
     vm.error = function (error, test) {
         UtilsSvc.isAppendLoader(false);
@@ -388,7 +449,9 @@ function InstitutionStudentAttendancesController(
 
     // vm.gridOptions.context.attendance_by = vm.selectedAttendanceBy;
     // console.log("attendanceByOptions:", vm.attendanceByOptions);
-    vm.updateAttendanceByList = function () {
+    // keepClass: the user has just picked the class (changeClass) - do not swap it for "All"
+    vm.updateAttendanceByList = function (keepClass) {
+        var selectAll = !keepClass && vm.selectedAttendanceBy != "subject"; // POCOR-9946
         // console.log("is markable", vm.isMarkableAttendance);
         // console.log("is markable sub", vm.isMarkableSubjectAttendance);
 
@@ -415,6 +478,7 @@ function InstitutionStudentAttendancesController(
             ];
             vm.selectedAttendanceBy = "subject";
             vm.gridOptions.context.attendance_by = vm.selectedAttendanceBy;
+            vm.applyAllClassOption(selectAll); // POCOR-9946
             return;
         }
 
@@ -438,6 +502,7 @@ function InstitutionStudentAttendancesController(
         // console.log("selected attendance by",vm.selectedAttendanceBy);
 
         vm.gridOptions.context.attendance_by = vm.selectedAttendanceBy;
+        vm.applyAllClassOption(selectAll && vm.selectedAttendanceBy == "subject"); // POCOR-9946
         // console.log("attendanceByOptions1:", vm.attendanceByOptions);
     };
     //POCOR- 8874 ends
@@ -522,6 +587,8 @@ function InstitutionStudentAttendancesController(
 
     vm.updateClassList = function (classListOptions) {
         vm.classListOptions = classListOptions;
+        vm.applyAllClassOption(true); // POCOR-9946: "All" by default in Subject mode
+        classListOptions = vm.classListOptions;
         if (classListOptions.length > 0) {
             // Keep the current class if it is still in the list (e.g. a multi-grade class
             // when switching between its grades), otherwise fall back to the first class
@@ -679,6 +746,20 @@ function InstitutionStudentAttendancesController(
         subjectListOptions,
         isMarkableSubjectAttendance
     ) {
+        // POCOR-9946: with Class "All" a subject name is one option (id of one of the subjects
+        // with that name) - when switching between a class and "All", keep the same subject by
+        // its name
+        var previousSubject = (angular.isArray(vm.subjectListOptions) ? vm.subjectListOptions : []).find(function (opt) {
+            return opt.id == vm.selectedSubject;
+        });
+        if (previousSubject) {
+            var sameName = subjectListOptions.find(function (opt) {
+                return opt.name == previousSubject.name;
+            });
+            if (sameName) {
+                vm.selectedSubject = sameName.id;
+            }
+        }
         vm.subjectListOptions = subjectListOptions;
         //POCOR-9652: preserve current subject if still valid; only fall back to first when gone
         var subjectStillValid = subjectListOptions.some(function (opt) {
@@ -765,6 +846,9 @@ function InstitutionStudentAttendancesController(
     vm.updateIsMarked = function (isMarked) {
         vm.isMarked = isMarked;
         vm.gridOptions.context.isMarked = isMarked;
+        // POCOR-9946: with Class "All" isMarked only says some class is marked - each row
+        // is then shown by its own class's marker (marked_date)
+        vm.gridOptions.context.all_classes = vm.isAllClasses();
     };
 
     // grid
@@ -842,12 +926,13 @@ function InstitutionStudentAttendancesController(
                 InstitutionStudentAttendancesSvc.getSingleDayColumnDefs(
                     vm.selectedAttendancePeriod,
                     noScheduledClicked,
-                    vm.selectedSubject
+                    vm.isAllClasses() // POCOR-9946: show each student's class
                 );
         } else {
             columnDefs = InstitutionStudentAttendancesSvc.getAllDayColumnDefs(
                 vm.dayListOptions,
-                vm.attendancePeriodOptions
+                vm.attendancePeriodOptions,
+                vm.isAllClasses() // POCOR-9946: show each student's class
             );
         }
 
@@ -880,6 +965,10 @@ function InstitutionStudentAttendancesController(
 
                 if (vm.totalStudents > 0) {
                     angular.forEach(vm.classStudentList, function (obj, key) {
+                        // POCOR-9946: Class "All" - skip students whose class is not marked yet
+                        if (vm.isAllClasses() && !obj.marked_date) {
+                            return;
+                        }
                         // POCOR-9572: Use flat field structure (no nested objects)
                         if (
                             angular.isDefined(obj["absence_type_code"])
@@ -1092,7 +1181,7 @@ function InstitutionStudentAttendancesController(
                 return InstitutionStudentAttendancesSvc.isMarkableSubjectAttendance(
                     vm.institutionId,
                     vm.selectedAcademicPeriod,
-                    vm.selectedClass,
+                    vm.configClassId(),
                     vm.selectedDay
                 );
             }, vm.error)
@@ -1112,7 +1201,7 @@ function InstitutionStudentAttendancesController(
                     vm.isMarkableSubjectAttendance
                 );
                 return InstitutionStudentAttendancesSvc.getPeriodOptions(
-                    vm.selectedClass,
+                    vm.configClassId(),
                     vm.selectedAcademicPeriod,
                     vm.selectedDay,
                     vm.selectedEducationGrade,
@@ -1162,7 +1251,7 @@ function InstitutionStudentAttendancesController(
                 return InstitutionStudentAttendancesSvc.isMarkableSubjectAttendance(
                     vm.institutionId,
                     vm.selectedAcademicPeriod,
-                    vm.selectedClass,
+                    vm.configClassId(),
                     vm.selectedDay,
                     vm.selectedEducationGrade
                 );
@@ -1183,7 +1272,7 @@ function InstitutionStudentAttendancesController(
                     vm.isMarkableSubjectAttendance
                 );
                 return InstitutionStudentAttendancesSvc.getPeriodOptions(
-                    vm.selectedClass,
+                    vm.configClassId(),
                     vm.selectedAcademicPeriod,
                     vm.selectedDay,
                     vm.selectedEducationGrade,
@@ -1245,7 +1334,7 @@ function InstitutionStudentAttendancesController(
                     vm.isMarkableSubjectAttendance
                 );
                 return InstitutionStudentAttendancesSvc.getPeriodOptions(
-                    vm.selectedClass,
+                    vm.configClassId(),
                     vm.selectedAcademicPeriod,
                     vm.selectedDay,
                     vm.selectedEducationGrade,
@@ -1293,7 +1382,7 @@ function InstitutionStudentAttendancesController(
         InstitutionStudentAttendancesSvc.isMarkableSubjectAttendance(
             vm.institutionId,
             vm.selectedAcademicPeriod,
-            vm.selectedClass,
+            vm.configClassId(),
             vm.selectedDay
         )
             .then(function (attendanceType) {
@@ -1302,14 +1391,14 @@ function InstitutionStudentAttendancesController(
                 return InstitutionStudentAttendancesSvc.isMarkableAttendance(
                     vm.institutionId,
                     vm.selectedAcademicPeriod,
-                    vm.selectedClass,
+                    vm.configClassId(),
                     vm.selectedDay
                 );
             }, vm.error)
             .then(function (isMarkable) {
                 logStep("isMarkableAttendance"); // Шаг 3
                 vm.isMarkableAttendance = isMarkable;
-                vm.updateAttendanceByList();
+                vm.updateAttendanceByList(true); // POCOR-9946: keep the class the user picked
 
                 return InstitutionStudentAttendancesSvc.getSubjectOptions(
                     vm.institutionId,
@@ -1323,7 +1412,7 @@ function InstitutionStudentAttendancesController(
                 logStep("getSubjectOptions"); // Шаг 4
                 vm.updateSubjectList(subjectListOptions, vm.isMarkableSubjectAttendance);
                 return InstitutionStudentAttendancesSvc.getPeriodOptions(
-                    vm.selectedClass,
+                    vm.configClassId(),
                     vm.selectedAcademicPeriod,
                     vm.selectedDay,
                     vm.selectedEducationGrade,
@@ -1531,7 +1620,7 @@ function InstitutionStudentAttendancesController(
                 return InstitutionStudentAttendancesSvc.isMarkableSubjectAttendance(
                     vm.institutionId,
                     vm.selectedAcademicPeriod,
-                    vm.selectedClass,
+                    vm.configClassId(),
                     vm.selectedDay
                 );
             }, vm.error)
@@ -1551,7 +1640,7 @@ function InstitutionStudentAttendancesController(
                     vm.isMarkableSubjectAttendance
                 );
                 return InstitutionStudentAttendancesSvc.getPeriodOptions(
-                    vm.selectedClass,
+                    vm.configClassId(),
                     vm.selectedAcademicPeriod,
                     vm.selectedDay,
                     vm.selectedEducationGrade,
@@ -1620,6 +1709,17 @@ function InstitutionStudentAttendancesController(
         InstitutionStudentAttendancesSvc.getIsMarked(vm.getIsMarkedParams())
             .then(function (isMarked) {
                 vm.updateIsMarked(isMarked);
+                // POCOR-9946: Class "All" - Edit just marked the day for every class of the
+                // subject, so reload the students to pick up their classes' markers
+                if (vm.isAllClasses()) {
+                    return InstitutionStudentAttendancesSvc.getClassStudent(vm.getClassStudentParams())
+                        .then(function (classStudents) {
+                            vm.updateClassStudentList(classStudents);
+                            vm.setGridData();
+                        });
+                }
+            }, vm.error)
+            .then(function () {
                 vm.setColumnDef();
                 vm.countStudentData();
                 AlertSvc.reset($scope);

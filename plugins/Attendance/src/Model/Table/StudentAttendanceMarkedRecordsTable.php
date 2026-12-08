@@ -11,6 +11,7 @@ use Cake\ORM\TableRegistry;
 use Cake\Datasource\ResultSetInterface;
 use Cake\Datasource\ConnectionManager; //POCOR-7023
 use Cake\Log\Log; //POCOR-9652
+use Institution\Model\Table\InstitutionClassSubjectsTable; //POCOR-9946
 
 class StudentAttendanceMarkedRecordsTable extends AppTable
 {
@@ -244,6 +245,26 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
 
         $period = $options['attendance_period_id'];
         $subjectId = $options['subject_id'];
+
+        // POCOR-9946: Class "All" - marked when the day is marked for any class of the subject
+        // name, each with the subject of that class (the page then shows each student by their
+        // own class's marker)
+        if (InstitutionClassSubjectsTable::isAllClasses($institutionClassId)) {
+            $group = $this->getAllClassesSubjectGroup($options);
+            foreach ($group as $row) {
+                $this->markedRecordAfterSave(array_merge($options, [
+                    'institution_class_id' => $row['institution_class_id'],
+                    'subject_id' => $row['institution_subject_id'],
+                ])); //POCOR-7143
+            }
+            return $query->where(array_merge($this->allClassesConditions($group), [
+                $this->aliasField('education_grade_id') => $educationGradeId,
+                $this->aliasField('institution_id') => $institutionId,
+                $this->aliasField('academic_period_id') => $academicPeriodId,
+                $this->aliasField('date') => $day,
+            ]));
+        }
+
         $data = $this->markedRecordAfterSave($options); //POCOR-7143
         // POCOR-8874 start
         $condition = [];
@@ -376,6 +397,11 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
     /*POCOR-6021 starts*/
     public function findNoScheduledClass(Query $query, array $options)
     {
+        // POCOR-9946: Class "All" toggles every class of the subject together
+        if (InstitutionClassSubjectsTable::isAllClasses($options['institution_class_id'] ?? null)) {
+            return $this->toggleNoScheduledClassForAllClasses($options);
+        }
+
         $institutionId = $options['institution_id'];
         $academicPeriodId = $options['academic_period_id'];
         $institutionClassId = $options['institution_class_id'];
@@ -564,5 +590,80 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
         return $query;
     }
     /*POCOR-6021 ends*/
+
+    /**
+     * POCOR-9946: the classes behind Class "All", each with its own institution subject of the
+     * selected subject name (see InstitutionClassSubjectsTable::getAllClassesSubjectGroup()).
+     */
+    private function getAllClassesSubjectGroup(array $options): array
+    {
+        return TableRegistry::getTableLocator()->get('Institution.InstitutionClassSubjects')
+            ->getAllClassesSubjectGroup($options['subject_id'] ?? 0, $options['user'] ?? null);
+    }
+
+    /**
+     * POCOR-9946: conditions matching the marked records of a Class "All" subject group, ie one
+     * (class, subject) pair per class.
+     */
+    private function allClassesConditions(array $group): array
+    {
+        if (empty($group)) {
+            return ['1 = 0'];
+        }
+        $pairs = [];
+        foreach ($group as $row) {
+            $pairs[] = [
+                $this->aliasField('institution_class_id') => $row['institution_class_id'],
+                $this->aliasField('subject_id') => $row['institution_subject_id'],
+            ];
+        }
+        return ['OR' => $pairs];
+    }
+
+    /**
+     * POCOR-9946: No Scheduled Class with Class "All" (Attendance By: Subject). The students
+     * come from every class of the subject name, so all of those classes are switched together:
+     * if any of them is already set, all are undone, otherwise all are set. Each class is toggled
+     * with the single-class logic above (with its own subject), only where it is not already in
+     * the wanted state.
+     */
+    private function toggleNoScheduledClassForAllClasses(array $options): Query
+    {
+        $group = $this->getAllClassesSubjectGroup($options);
+
+        $setConditions = array_merge($this->allClassesConditions($group), [
+            $this->aliasField('education_grade_id')      => (int)$options['education_grade_id'],
+            $this->aliasField('institution_id')          => (int)$options['institution_id'],
+            $this->aliasField('academic_period_id')      => (int)$options['academic_period_id'],
+            $this->aliasField('date')                    => $options['day_id'],
+            $this->aliasField('period')                  => 0,
+            $this->aliasField('no_scheduled_class')      => 1,
+        ]);
+
+        if (!empty($group)) {
+            $setPairs = $this->find()
+                ->select([$this->aliasField('institution_class_id'), $this->aliasField('subject_id')])
+                ->where($setConditions)
+                ->enableHydration(false)
+                ->all()
+                ->map(function ($row) {
+                    return (int)$row['institution_class_id'] . '-' . (int)$row['subject_id'];
+                })
+                ->toList();
+            $undo = !empty($setPairs);
+
+            foreach ($group as $row) {
+                $isSet = in_array($row['institution_class_id'] . '-' . $row['institution_subject_id'], $setPairs, true);
+                if ($isSet === $undo) {
+                    $this->findNoScheduledClass($this->find(), array_merge($options, [
+                        'institution_class_id' => $row['institution_class_id'],
+                        'subject_id' => $row['institution_subject_id'],
+                    ]));
+                }
+            }
+        }
+
+        return $this->find()->where($setConditions)->limit(1);
+    }
 
 }
