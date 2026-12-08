@@ -955,7 +955,9 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
         userCtrl.selectedUserData.userType = 'Student';
         userCtrl.selectedUserData.user_type_id = 1;
         directorySvc.goToInternalSearch(userCtrl);
-        directorySvc.showIdentityExistsWarning(userCtrl); //POCOR-9958
+        //POCOR-9958: also sets isIdentityUserExist, keeping Next disabled until the existing row is
+        //picked - what the removed checkUserAlreadyExistByIdentity() call in validateDetails did
+        directorySvc.showIdentityExistsWarning(userCtrl, {setIdentityUserExist: true});
     };
 
     function goToExternalSearch () {

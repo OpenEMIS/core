@@ -581,6 +581,12 @@ function DirectoryaddSvc($http, $q, $filter, KdOrmSvc, AggridLocaleSvc, AlertSvc
             if (scope.selectedUserData.nationality_id) {
                 scope.canSkipNationality = true;
             }
+            //POCOR-9958: keep what was typed for the External Search identity match - Directory's
+            //Back wipes selectedUserData and some sources null identity_number. Student/Staff take
+            //this snapshot in their own validateDetails; Guardian does not opt in.
+            if (scope.identityExistsWarningEnabled) {
+                snapshotUserData(scope);
+            }
             // Move to next step
             scope.step = 'internal_search';
             scope.internalGridOptions = null;
@@ -1109,8 +1115,8 @@ function DirectoryaddSvc($http, $q, $filter, KdOrmSvc, AggridLocaleSvc, AlertSvc
     //checkUserAlreadyExistByIdentity deliberately returns an empty message for that case
     //(POCOR-8989 - the same endpoint also runs on Confirmation, where it is expected), so the
     //text lives here and is only ever set while the wizard is on one of the two search steps.
-    //It only drives the banner: isIdentityUserExist is left alone because Directory uses it
-    //to disable Next (isNextButtonShouldDisable) and that behaviour must not change.
+    //isIdentityUserExist (which disables Next on Internal Search via isNextButtonShouldDisable)
+    //is only touched when a wizard asks for it, so each page keeps its existing Next behaviour.
     //a function, not a const: this service returns its API object near the top, so a const
     //declared down here would still be in its TDZ when these helpers run.
     function identityExistsWarning() {
@@ -1180,24 +1186,45 @@ function DirectoryaddSvc($http, $q, $filter, KdOrmSvc, AggridLocaleSvc, AlertSvc
         return found;
     }
 
-    function showIdentityExistsWarning(scope) {
+    //options.knownExists          - the caller already has the answer (Directory: validateUserDetails
+    //                                 runs checkUserAlreadyExistByIdentity just before), skip the request.
+    //options.setIdentityUserExist  - also set scope.isIdentityUserExist so Next stays disabled on
+    //                                 Internal Search until a row is picked. Student relied on its own
+    //                                 check for this before POCOR-9958; Staff never did, Directory sets
+    //                                 it itself in validateUserDetails.
+    function showIdentityExistsWarning(scope, options) {
+        options = options || {};
         watchIdentityExistsWarning(scope);
         clearIdentityExistsWarning(scope);
 
         const userData = scope.selectedUserData || {};
         const identityNumber = (userData.identity_number || '').toString().trim();
         if (!userData.identity_type_id || !identityNumber) {
+            if (options.setIdentityUserExist) {
+                scope.isIdentityUserExist = false;
+            }
             return $q.resolve(false);
         }
 
-        return checkUserExistByIdentity({
-            'identity_type_id': userData.identity_type_id,
-            'identity_number': userData.identity_number,
-            'nationality_id': userData.nationality_id,
-        }).then(function (result) {
-            const exists = !!(result && result.data && Number(result.data.user_exist) === 1);
+        const lookup = typeof options.knownExists === 'boolean'
+            ? $q.resolve(options.knownExists)
+            : checkUserExistByIdentity({
+                'identity_type_id': userData.identity_type_id,
+                'identity_number': userData.identity_number,
+                'nationality_id': userData.nationality_id,
+            }).then(function (result) {
+                return !!(result && result.data && Number(result.data.user_exist) === 1);
+            });
+
+        return lookup.then(function (exists) {
             //the operator may have gone Back or picked a row while the request was in flight
-            if (exists && scope.step === 'internal_search' && !scope.isInternalSearchSelected) {
+            if (scope.step !== 'internal_search' || scope.isInternalSearchSelected) {
+                return exists;
+            }
+            if (options.setIdentityUserExist) {
+                scope.isIdentityUserExist = exists;
+            }
+            if (exists) {
                 scope.messageClass = 'alert-warning';
                 scope.message = identityExistsWarning();
             }
