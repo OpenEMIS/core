@@ -466,11 +466,22 @@ function InstitutionStudentAttendancesController(
         // teachers; the class list marks classes where the user is only a subject teacher
         // with can_mark_period = 0 (absent for admins and Access All Classes = all allowed)
         var canMarkPeriod = true;
-        angular.forEach(vm.classListOptions, function (classOption) {
-            if (classOption.id == vm.selectedClass && classOption.can_mark_period !== undefined && classOption.can_mark_period == 0) {
-                canMarkPeriod = false;
-            }
-        });
+        if (vm.isAllClasses()) {
+            // POCOR-9946 (code review): the "All" option carries no can_mark_period flag -
+            // Period is offered only if at least one real class can be marked by Period
+            var realClasses = vm.classListOptions.filter(function (classOption) {
+                return classOption.id !== ALL_CLASSES;
+            });
+            canMarkPeriod = realClasses.length == 0 || realClasses.some(function (classOption) {
+                return classOption.can_mark_period === undefined || classOption.can_mark_period != 0;
+            });
+        } else {
+            angular.forEach(vm.classListOptions, function (classOption) {
+                if (classOption.id == vm.selectedClass && classOption.can_mark_period !== undefined && classOption.can_mark_period == 0) {
+                    canMarkPeriod = false;
+                }
+            });
+        }
         if (!canMarkPeriod) {
             vm.attendanceByOptions = [
                 { id: "-1", name: "Select Attendance by" },
@@ -1364,7 +1375,9 @@ function InstitutionStudentAttendancesController(
             });
     };
 
-    vm.changeClass = function () {
+    // classListReloaded (POCOR-9946): true when called after the class list was reloaded
+    // (Grade change), not because the user picked a class
+    vm.changeClass = function (classListReloaded) {
         const startTime = performance.now();
         const logStep = (stepName) => {
             // const elapsed = (performance.now() - startTime).toFixed(2);
@@ -1398,7 +1411,9 @@ function InstitutionStudentAttendancesController(
             .then(function (isMarkable) {
                 logStep("isMarkableAttendance"); // Шаг 3
                 vm.isMarkableAttendance = isMarkable;
-                vm.updateAttendanceByList(true); // POCOR-9946: keep the class the user picked
+                // POCOR-9946: keep the class the user picked; after a Grade change (class list
+                // reloaded) let "All" be selected if the mode has just become Subject
+                vm.updateAttendanceByList(!classListReloaded);
 
                 return InstitutionStudentAttendancesSvc.getSubjectOptions(
                     vm.institutionId,
@@ -1480,7 +1495,7 @@ function InstitutionStudentAttendancesController(
                     return;
                 }
                 // Reload subjects / periods / students for the (possibly new) class
-                vm.changeClass();
+                vm.changeClass(true);
             }, function (error) {
                 UtilsSvc.isAppendLoader(false);
                 return vm.error(error);
