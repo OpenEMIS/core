@@ -64,7 +64,6 @@ function DirectoryAddController($scope, $q, $window, $http, $filter, $timeout, U
     userCtrl.isIdentityUserExist = false;
     userCtrl.isExternalSearchEnable = false;
     userCtrl.externalSearchSourceName = '';
-    userCtrl.identityExistsWarningEnabled = true; //POCOR-9958: identity-exists banner on External Search
     userCtrl.isSearchResultEmpty = true;
     userCtrl.isSearchResultEmpty = false;
 
@@ -874,7 +873,6 @@ function DirectoryAddController($scope, $q, $window, $http, $filter, $timeout, U
         userCtrl.isExternalSearchSelected = true;
         userCtrl.selectedUser = id;
         userCtrl.getUserData();
-        directorySvc.clearIdentityExistsWarning(userCtrl); //POCOR-9958
         userCtrl.disableFields = {
             username: false,
             password: false
@@ -1390,7 +1388,6 @@ function DirectoryAddController($scope, $q, $window, $http, $filter, $timeout, U
                     });
                     var totalRowCount = gridData.length === 0 ? 1 : gridData.length;
                         userCtrl.isSearchResultEmpty = gridData.length === 0;
-                        directorySvc.showExternalIdentityExistsWarning(userCtrl, gridData); //POCOR-9958
                         return userCtrl.processExternalGridUserRecord(gridData, params, totalRowCount);
                 }, function(error) {
                     console.error(error);
