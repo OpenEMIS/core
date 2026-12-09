@@ -79,7 +79,7 @@ class GenerateAllReportCardsShell extends Shell
 
                 try {
                     $this->ReportCards->renderExcelTemplate($excelParams);
-                } catch (\Exception $e) {
+                } catch (\Throwable $e) { // POCOR-9965: also catch PHP Errors (e.g. TypeError) so the chain continues
                     $this->out('Error generating Report Card for Student One ' . $recordToProcess['student_id']);
                     $this->out($e->getMessage());
                 }
