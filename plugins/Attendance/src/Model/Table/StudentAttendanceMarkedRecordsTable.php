@@ -394,6 +394,9 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
         $academicPeriodId = (int)$academicPeriodId;
         $institutionClassId = (int)$institutionClassId;
         $educationGradeId = (int)$educationGradeId;
+        if ($institutionId <= 0 || $academicPeriodId <= 0 || $institutionClassId <= 0 || $educationGradeId <= 0) {
+            return $query->where(['1 = 0']);
+        }
         $day = is_string($day) ? $day : '';
         if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $day, $dayParts)
             || !checkdate((int)$dayParts[2], (int)$dayParts[3], (int)$dayParts[1])) {
