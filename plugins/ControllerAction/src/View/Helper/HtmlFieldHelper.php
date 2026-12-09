@@ -552,13 +552,16 @@ class HtmlFieldHelper extends Helper
                     $src = base64_encode(stream_get_contents($src));
                 }
                 $src = is_string($src) ? $src : ""; // POCOR-9488
+                // POCOR-9963: photos are rendered inline from the list query (POCOR-9488). The per-row AJAX
+                // image request never returns an image on CakePHP 5 (empty reply or error), so it is disabled.
+                $loadImage = 'false';
                 $value = (base64_decode($src, true)) ? '<div class="table-thumb"
-                    data-load-image=true
+                    data-load-image=' . $loadImage . '
                     data-image-width=' . $maxImageWidth . '
                     data-image-url=' . $imageUrl . '>
                     <img src="data:image/jpeg;base64,' . $src . '" style="max-width:' . $maxImageWidth . 'px;" />
                     </div>' : '<div class="table-thumb"
-                    data-load-image=true
+                    data-load-image=' . $loadImage . '
                     data-image-width=' . $maxImageWidth . '
                     data-image-url=' . $imageUrl . '>
                     <div class="profile-image-thumbnail">
