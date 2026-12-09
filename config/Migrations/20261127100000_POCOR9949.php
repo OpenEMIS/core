@@ -24,11 +24,15 @@ use Migrations\AbstractMigration;
  *
  * 3. Current academic period clean-up, then the four attendance summary queries are run
  *    once, in their normal run order, to rebuild the summaries:
+ *    - missing academic_period_name filled in from academic_periods;
  *    - orphan rows the summary queries never remove: classes/grades no longer linked in
- *      institution_class_grades, dates outside the academic period, academic_period_name
- *      NULL, and dashboard rows with no class row behind them;
+ *      institution_class_grades, dates outside the academic period, dashboard rows with no
+ *      class row behind them, and absence rows whose student left the class, whose absence
+ *      was corrected, or whose day is no longer marked for the grade;
  *    - summary_student_attendances rows flagged as marked with no marked record for their
  *      grade.
+ *    A read-only check is printed afterwards (expected 0). Only the current period is rebuilt:
+ *    the summary queries compute the current period only.
  *
  * Backups (created and filled once, kept when up() is re-run): z_9949_report_queries,
  * z_9949_reports, and the current period's rows of summary_class_attendances,
@@ -86,6 +90,10 @@ class POCOR9949 extends AbstractMigration
             }
             $this->regenerateSummaryTables();
         });
+
+        if ($currentPeriodId !== null) {
+            $this->reportRemainingMismatches($currentPeriodId);
+        }
     }
 
     public function down(): void
@@ -121,10 +129,9 @@ class POCOR9949 extends AbstractMigration
         $this->backupTable('report_queries', '1 = 1');
         $this->backupTable('reports', '`name` = ' . $this->getAdapter()->getConnection()->quote(self::REPORT_NAME));
 
-        if ($currentPeriodId !== null) {
-            foreach (self::SUMMARY_TABLES as $table) {
-                $this->backupTable($table, "`academic_period_id` = {$currentPeriodId}");
-            }
+        // Created even without a current period (left empty) so down() always finds them.
+        foreach (self::SUMMARY_TABLES as $table) {
+            $this->backupTable($table, $currentPeriodId === null ? '1 = 0' : "`academic_period_id` = {$currentPeriodId}");
         }
     }
 
@@ -183,9 +190,9 @@ class POCOR9949 extends AbstractMigration
      * Current-period summary rows that the summary queries never update or remove, so they
      * stay on the dashboard: rows of classes or grades no longer linked
      * (institution_class_grades, e.g. a deleted class or a relinked grade), rows dated
-     * outside the academic period, and rows without an academic period name. Area/dashboard
-     * rows left without any class row behind them are removed too. Everything still valid is
-     * rebuilt by regenerateSummaryTables().
+     * outside the academic period, and absence rows query 85 can no longer build. Area/dashboard
+     * rows left without any class row behind them are removed too. Missing academic period
+     * names are filled in. Everything still valid is rebuilt by regenerateSummaryTables().
      */
     private function clearOrphanRows(int $periodId): void
     {
@@ -194,11 +201,27 @@ class POCOR9949 extends AbstractMigration
                 . "WHERE icg.`institution_class_id` = t.`{$classColumn}` AND icg.`education_grade_id` = t.`{$gradeColumn}` AND ic.`academic_period_id` = t.`academic_period_id`)";
         };
 
+        // A missing academic period name is filled in, not deleted: the row is otherwise valid, and
+        // where summary_class_attendances_insert only builds today's rows (CURDATE), a deleted past
+        // day would never be rebuilt (nor its summary_student_attendances rows, which depend on it).
+        foreach (['summary_class_attendances', 'summary_student_attendances', 'summary_area_institution_grade_attendances'] as $table) {
+            $filled = $this->execute("UPDATE `{$table}` t INNER JOIN `academic_periods` ap ON ap.`id` = t.`academic_period_id` SET t.`academic_period_name` = ap.`name` WHERE t.`academic_period_id` = {$periodId} AND t.`academic_period_name` IS NULL");
+            $this->getOutput()->writeln("POCOR-9949: {$table}: academic_period_name filled on {$filled} row(s)");
+        }
+
         $deletes = [
-            'summary_class_attendances' => "t.`date` NOT BETWEEN ap.`start_date` AND ap.`end_date` OR t.`academic_period_name` IS NULL OR " . $unlinked('institution_class_id', 'education_grade_id'),
-            'summary_student_attendances' => "t.`attendance_date` NOT BETWEEN ap.`start_date` AND ap.`end_date` OR t.`academic_period_name` IS NULL OR " . $unlinked('class_id', 'education_grade_id'),
-            'summary_student_absences' => "t.`date` NOT BETWEEN ap.`start_date` AND ap.`end_date` OR " . $unlinked('institution_class_id', 'education_grade_id'),
-            'summary_area_institution_grade_attendances' => "t.`attendance_date` NOT BETWEEN ap.`start_date` AND ap.`end_date` OR t.`academic_period_name` IS NULL "
+            'summary_class_attendances' => "t.`date` NOT BETWEEN ap.`start_date` AND ap.`end_date` OR " . $unlinked('institution_class_id', 'education_grade_id'),
+            'summary_student_attendances' => "t.`attendance_date` NOT BETWEEN ap.`start_date` AND ap.`end_date` OR " . $unlinked('class_id', 'education_grade_id'),
+            // Query 85 only builds a row from a class student, an absence detail and a marked record
+            // of the absence's grade, and it never deletes. Rows of students who left the class, of
+            // absences later corrected, or of days no longer marked for the grade would otherwise
+            // keep valid_marked_slots > 0 and stay counted as absent by query 86.
+            'summary_student_absences' => "t.`date` NOT BETWEEN ap.`start_date` AND ap.`end_date` OR " . $unlinked('institution_class_id', 'education_grade_id')
+                . " OR NOT EXISTS (SELECT 1 FROM `institution_class_students` s WHERE s.`institution_class_id` = t.`institution_class_id` AND s.`student_id` = t.`student_id`)"
+                . " OR NOT EXISTS (SELECT 1 FROM `institution_student_absence_details` d WHERE d.`student_id` = t.`student_id` AND d.`institution_class_id` = t.`institution_class_id` AND d.`date` = t.`date`)"
+                . " OR NOT EXISTS (SELECT 1 FROM `student_attendance_marked_records` m WHERE m.`institution_id` = t.`institution_id` AND m.`academic_period_id` = t.`academic_period_id` "
+                . "AND m.`institution_class_id` = t.`institution_class_id` AND m.`education_grade_id` = t.`education_grade_id` AND m.`date` = t.`date` AND m.`no_scheduled_class` = 0)",
+            'summary_area_institution_grade_attendances' => "t.`attendance_date` NOT BETWEEN ap.`start_date` AND ap.`end_date` "
                 . "OR NOT EXISTS (SELECT 1 FROM `summary_student_attendances` ssa WHERE ssa.`academic_period_id` = t.`academic_period_id` AND ssa.`institution_id` = t.`institution_id` "
                 . "AND ssa.`education_grade_id` = t.`education_grade_id` AND ssa.`attendance_date` = t.`attendance_date`)",
         ];
@@ -247,6 +270,23 @@ class POCOR9949 extends AbstractMigration
                 $this->getOutput()->writeln("<comment>POCOR-9949: regenerating via {$row['name']} failed, the daily report run will retry it: {$e->getMessage()}</comment>");
             }
         }
+    }
+
+    /**
+     * Read-only check after the rebuild, printed in the migration output: dashboard rows still
+     * counted as marked, and absence rows still counted, with no marked record for their grade
+     * and date. Both are expected to be 0.
+     */
+    private function reportRemainingMismatches(int $periodId): void
+    {
+        $dashboard = $this->fetchRow("SELECT COUNT(*) AS `total` FROM `summary_area_institution_grade_attendances` s WHERE s.`academic_period_id` = {$periodId} AND s.`marked_classes` > 0 "
+            . 'AND NOT EXISTS (SELECT 1 FROM `student_attendance_marked_records` m WHERE m.`institution_id` = s.`institution_id` AND m.`academic_period_id` = s.`academic_period_id` '
+            . 'AND m.`education_grade_id` = s.`education_grade_id` AND m.`date` = s.`attendance_date` AND m.`no_scheduled_class` = 0)');
+        $absences = $this->fetchRow("SELECT COUNT(*) AS `total` FROM `summary_student_absences` t WHERE t.`academic_period_id` = {$periodId} AND t.`valid_marked_slots` > 0 "
+            . 'AND NOT EXISTS (SELECT 1 FROM `student_attendance_marked_records` m WHERE m.`institution_id` = t.`institution_id` AND m.`academic_period_id` = t.`academic_period_id` '
+            . 'AND m.`institution_class_id` = t.`institution_class_id` AND m.`education_grade_id` = t.`education_grade_id` AND m.`date` = t.`date` AND m.`no_scheduled_class` = 0)');
+
+        $this->getOutput()->writeln("POCOR-9949: check (expect 0): {$dashboard['total']} dashboard row(s) and {$absences['total']} absence row(s) counted without a marked record for their grade");
     }
 
     /**
