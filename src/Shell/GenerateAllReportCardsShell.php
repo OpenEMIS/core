@@ -71,6 +71,7 @@ class GenerateAllReportCardsShell extends Shell
                 } catch (\Exception $e) {
                     $this->out('Error in update report ' . $recordToProcess['student_id']);
                     $this->out($e->getMessage());
+                    unset($e); // POCOR-9965: release it so it can't keep the DB connection open past the disconnect
                 }
 
                 $excelParams = new ArrayObject([]);
@@ -81,7 +82,9 @@ class GenerateAllReportCardsShell extends Shell
                     $this->ReportCards->renderExcelTemplate($excelParams);
                 } catch (\Throwable $e) { // POCOR-9965: also catch PHP Errors (e.g. TypeError) so the chain continues
                     $this->out('Error generating Report Card for Student One ' . $recordToProcess['student_id']);
-                    $this->out($e->getMessage());
+                    $this->out(get_class($e) . ': ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
+                    // Release it: its stack trace can hold DB objects, which would stop the disconnect before spawning from closing the socket.
+                    unset($e);
                 }
 
                 $this->out('End generating report card for Student Two ' . $recordToProcess['student_id'] . ' (' . FrozenTime::now() . ')');
