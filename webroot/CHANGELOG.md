@@ -1,3 +1,7 @@
+### 5.29.2 - 2026-12-09
+- Bug Fixed: Institutions > Performances > Student Report Cards : Long queue and delays when generating Report Cards
+- Bug Fixed: Core > Institution > Attendance > Students: No Scheduled Class button runs out of server memory and undoes itself when the user retries
+
 ### 5.29.1 - 2026-12-04
 - Bug Fixed: Core>Institution>Report Cards>Comments : Homeroom Teacher tab missing from Report Card>Comments page for Prinicipal despite having permissions
 
