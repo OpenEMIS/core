@@ -116,9 +116,17 @@ class GenerateAllReportCardsShell extends Shell
         } catch (\Exception $ex) {
             $this->out('error : ' . __METHOD__ . ' could not disconnect before spawning : ' . $ex->getMessage());
         }
-        $cmd = ROOT . DS . 'bin' . DS . 'cake GenerateAllReportCards ' . $args[0] . " " . $args[1];
+        $cmd = ROOT . DS . 'bin' . DS . 'cake GenerateAllReportCards ' . escapeshellarg($args[0]) . ' ' . escapeshellarg($args[1]);
         $logs = ROOT . DS . 'logs' . DS . 'GenerateAllReportCards.log & echo $!';
-        $shellCmd = $cmd . ' >> ' . $logs;
+        // POCOR-9965: start the next worker without this worker's open files and sockets.
+        // Without this every worker inherits (and keeps open) the DB connections of all workers before it,
+        // so idle MySQL connections grow by one per student. Only stdin/stdout/stderr are kept.
+        $closeInheritedFds = 'for f in /proc/$$/fd/*; do n=${f##*/}; case $n in *[!0-9]*|0|1|2) ;; *) eval "exec $n>&-" 2>/dev/null ;; esac; done; ';
+        if (is_executable('/bin/bash')) {
+            $shellCmd = '/bin/bash -c ' . escapeshellarg($closeInheritedFds . 'exec ' . $cmd) . ' >> ' . $logs;
+        } else {
+            $shellCmd = $cmd . ' >> ' . $logs; // no bash: start it as before
+        }
         try {
             $pid = exec($shellCmd);
         } catch (\Exception $ex) {
