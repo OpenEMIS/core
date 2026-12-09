@@ -388,6 +388,17 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
         // $query->find('NoScheduledClass') and ignores the return value, so a new $this->find()
         // left the API running its own unfiltered query (_limit=0): the whole table was loaded
         // and PHP died at the 2 GB memory limit.
+        // The values below also go into raw SQL, so normalise them: ids as integers and the day
+        // only as a valid Y-m-d date (the page always sends one; anything else changes nothing).
+        $institutionId = (int)$institutionId;
+        $academicPeriodId = (int)$academicPeriodId;
+        $institutionClassId = (int)$institutionClassId;
+        $educationGradeId = (int)$educationGradeId;
+        $day = is_string($day) ? $day : '';
+        if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $day, $dayParts)
+            || !checkdate((int)$dayParts[2], (int)$dayParts[3], (int)$dayParts[1])) {
+            return $query->where(['1 = 0']);
+        }
 
         // POCOR-9955: no toggling of No Scheduled Class in a non-editable Academic Period;
         // return the current state unchanged so the page simply reloads it
@@ -412,7 +423,6 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
         //POCOR-9617: raw SQL existence check — bypasses ORM, zero entity hydration, safe on large datasets
         $connection = ConnectionManager::get('default');
         $tableName = $this->getTable();
-        $periodSql = ($period === null) ? 'period IS NULL' : 'period = ' . (int)$period;
 
         //POCOR-9652: start - enforce XOR rule: period-based → period=X,subject_id=0; subject-based → period=0,subject_id=X
         $storedPeriod    = ($subjectId > 0) ? 0          : (int)$period;
@@ -425,12 +435,12 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
               AND education_grade_id = {$educationGradeId}
               AND institution_id = {$institutionId}
               AND academic_period_id = {$academicPeriodId}
-              AND `date` = '{$day}'
+              AND `date` = ?
               AND period = {$storedPeriod}
               AND subject_id = {$storedSubjectId}
               AND no_scheduled_class = 1
             LIMIT 1";
-        $alreadySet = !empty($connection->execute($alreadySetSql)->fetchAll('assoc'));
+        $alreadySet = !empty($connection->execute($alreadySetSql, [$day])->fetchAll('assoc'));
         // Log::debug('[TEMP-LOG] findNoScheduledClass: alreadySet=' . ($alreadySet ? 'YES — will UNDO' : 'NO — will SET'));
 
         if ($alreadySet) {
@@ -447,6 +457,7 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
             // Log::debug('[TEMP-LOG] findNoScheduledClass: UNDO complete — deleted=' . $deleted . ' rows');
             return $query->where([
                 $this->aliasField('institution_class_id') => $institutionClassId,
+                $this->aliasField('education_grade_id')   => $educationGradeId, // POCOR-9960: same filter as the deleteAll above
                 $this->aliasField('institution_id')       => $institutionId,
                 $this->aliasField('academic_period_id')   => $academicPeriodId,
                 $this->aliasField('date')                 => $day,
@@ -462,11 +473,11 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
               AND education_grade_id = {$educationGradeId}
               AND institution_id = {$institutionId}
               AND academic_period_id = {$academicPeriodId}
-              AND `date` = '{$day}'
+              AND `date` = ?
               AND period = {$storedPeriod}
               AND subject_id = {$storedSubjectId}
             LIMIT 1";
-        $existsResult = $connection->execute($existsSql)->fetchAll('assoc');
+        $existsResult = $connection->execute($existsSql, [$day])->fetchAll('assoc');
         $existsCount = count($existsResult);
 
         // Log::debug('[TEMP-LOG] findNoScheduledClass: markerRowExists=' . $existsCount);
@@ -526,11 +537,11 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
               AND academic_period_id = {$academicPeriodId}
               AND institution_class_id = {$institutionClassId}
               AND education_grade_id = {$educationGradeId}
-              AND `date` = '{$day}'
+              AND `date` = ?
               AND period = {$storedPeriod}
               AND subject_id = {$storedSubjectId}
             LIMIT 1";
-        $markedCheckResult = $connection->execute($markedCheckSql)->fetchAll('assoc');
+        $markedCheckResult = $connection->execute($markedCheckSql, [$day])->fetchAll('assoc');
         if (!empty($markedCheckResult)) {
             $explodedData = explode("-", $day);
             $year = (int) $explodedData[0];
