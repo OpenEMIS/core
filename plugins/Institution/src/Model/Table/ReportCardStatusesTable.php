@@ -289,46 +289,12 @@ class ReportCardStatusesTable extends ControllerActionTable
         //Start:POCOR-6785 need to convert this custom query to cake query
         $conn = ConnectionManager::get('default');
         $institutionId = $this->getInstitutionID();
+        // POCOR-9966: this school's report cards whose worker is gone are marked as errors. The row-by-row check
+        // that was here loaded every row of the school on each page view and also marked live workers (over 30
+        // minutes either side of now) as errors; see ReportCardProcessesTable::markStaleRunningAsError().
         $ReportCardProcessesTable = TableRegistry::getTableLocator()->get('ReportCard.ReportCardProcesses');
-        $entitydata = $ReportCardProcessesTable->find('all', ['conditions' => [
-            'institution_id' => $institutionId,
-            'status !=' => '-1'
-        ]])->where([$ReportCardProcessesTable->aliasField('modified IS NOT NULL')])->toArray();
-
-        foreach ($entitydata as $keyy => $entity) {
-            //POCOR-7067 Starts
-            $now = new DateTime();
-            $currentDateTime = $now->format('Y-m-d H:i:s');
-            $c_timestap = strtotime($currentDateTime);
-
-            $modifiedDate = $entity->modified->timezone($timeZone)->format('Y-m-d H:i:s');
-            //POCOR-6841 starts
-            if ($entity->status == 2) {
-                //POCOR-6895: START
-
-                //POCOR-6895: END
-                $currentTimeZone = new DateTime();
-                $modifiedDate = ($modifiedDate === null) ? $currentTimeZone : $modifiedDate;
-                $m_timestap = strtotime($modifiedDate);
-                $interval = abs($c_timestap - $m_timestap);
-                $diff_mins = round($interval / 60);
-                //POCOR-7535 start
-                // if($diff_mins > 5 && $diff_mins < 30){
-                //     $entity->status = 1;
-                //     $ReportCardProcessesTable->save($entity);
-                // }
-                //POCOR-7535 end
-                if ($diff_mins > 30) {
-                    $entity->status = self::ERROR; //(-1)
-                    $entity->modified = $currentTimeZone;//POCOR-6841
-                    $ReportCardProcessesTable->save($entity);
-                    $StudentsReportCards = TableRegistry::getTableLocator()->get('Institution.InstitutionStudentsReportCards');
-                    $StudentsReportCards->updateAll([
-                        'status' => -1//POCOR-7530
-                    ], ['student_id' => $entity->student_id, 'report_card_id' => $entity->report_card_id]);
-
-                }//POCOR-7067 Ends
-            }//POCOR-6841 ends
+        if ((int)$institutionId > 0) {
+            $ReportCardProcessesTable->markStaleRunningAsError((int)$institutionId);
         }
 
         //POCOR-7496[START]
@@ -2079,8 +2045,35 @@ class ReportCardStatusesTable extends ControllerActionTable
             ->where($where)
             ->toArray();
 
+        // POCOR-9965: do not queue a student again while they are already waiting (NEW) or being generated (RUNNING).
+        // Re-saving them reset 'created', which sent them to the back of the queue, and put RUNNING rows back to NEW,
+        // so another worker generated the same student again; repeated clicks kept growing the queue.
+        // Rows stuck at RUNNING are marked as errors by the worker (GenerateAllReportCardsShell) and can then be queued again.
+        $alreadyQueued = [];
+        $studentIds = array_map(fn($classStudent) => $classStudent->student_id, $classStudents);
+        if (!empty($studentIds)) {
+            $queuedIds = $ReportCardProcesses->find()
+                ->select([$ReportCardProcesses->aliasField('student_id')])
+                ->where([
+                    $ReportCardProcesses->aliasField('report_card_id') => $reportCardId,
+                    $ReportCardProcesses->aliasField('institution_class_id') => $institutionClassId,
+                    $ReportCardProcesses->aliasField('student_id IN') => $studentIds,
+                    $ReportCardProcesses->aliasField('status IN') => [$ReportCardProcesses::NEW_PROCESS, $ReportCardProcesses::RUNNING],
+                ])
+                ->disableHydration()
+                ->all()
+                ->extract('student_id')
+                ->toList();
+            $alreadyQueued = array_flip($queuedIds);
+            if (!empty($alreadyQueued)) {
+                Log::write('debug', 'Report card ' . $reportCardId . ' class ' . $institutionClassId . ': ' . count($alreadyQueued) . ' students already queued, not queued again');
+            }
+        }
 
         foreach ($classStudents as $student) {
+            if (isset($alreadyQueued[$student->student_id])) {
+                continue;
+            }
             // Report card processes
             // $checkgpaStudent = $student->student_id;//POCOR-7656
             $idKeys = [

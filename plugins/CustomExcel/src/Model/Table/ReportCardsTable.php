@@ -46,6 +46,8 @@ class ReportCardsTable extends AppTable
             'download' => false,
             'wrapText' => true,
             'lockSheets' => true,
+            'preCalculateFormulas' => false, // POCOR-9965: see ExcelReportBehavior::saveFile()
+            'indexedMatchLookup' => true, // POCOR-9965: see ExcelReportBehavior::extractCandidates()
             'variables' => [
                 'ReportCards',
                 'InstitutionStudentsReportCards',

@@ -93,7 +93,9 @@ class GenerateReportCardsByIdsShell extends Shell
 
                 if (!empty($recordToProcess)) {
                     $this->out('Generating report card for Student '.$recordToProcess['student_id'].' ('. Time::now() .')');
-                    $this->ReportCardProcesses->updateAll(['status' => $this->ReportCardProcesses::RUNNING], [
+                    // POCOR-9966: stamp 'modified' when claiming, like GenerateAllReportCards, so the stale-RUNNING check
+                    // (ReportCardProcessesTable::markStaleRunningAsError) measures how long this worker has had the row
+                    $this->ReportCardProcesses->updateAll(['status' => $this->ReportCardProcesses::RUNNING, 'modified' => Time::now()->i18nFormat('yyyy-MM-dd HH:mm:ss')], [
                         'report_card_id' => $recordToProcess['report_card_id'],
                         'institution_class_id' => $recordToProcess['institution_class_id'],
                         'student_id' => $recordToProcess['student_id']

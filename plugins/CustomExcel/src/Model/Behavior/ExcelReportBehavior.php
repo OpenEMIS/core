@@ -24,6 +24,9 @@ class ExcelReportBehavior extends Behavior
 {
     use PdfReportTrait;
 
+    // POCOR-9965: per-render index used by extractVarSafe(); see extractCandidates()
+    private array $extractIndex = [];
+
     protected $_defaultConfig = [
         'folder' => 'export',
         'subfolder' => 'customexcel',
@@ -34,7 +37,11 @@ class ExcelReportBehavior extends Behavior
         'lockSheets' => false,
         'templateTable' => null,
         'templateTableKey' => null,
-        'variableSource' => 'file'
+        'variableSource' => 'file',
+        // POCOR-9965: report card speed-ups, switched on only by CustomExcel.ReportCardsTable.
+        // Other reports using this behaviour keep the previous behaviour.
+        'preCalculateFormulas' => true, // false: do not calculate every formula when saving the xlsx
+        'indexedMatchLookup' => false,  // true: index rows once for "match" lookups instead of scanning all rows per cell
     ];
 
     // function name and keyword pairs
@@ -351,6 +358,7 @@ class ExcelReportBehavior extends Behavior
 
     public function generateExcel($objSpreadsheet, ArrayObject $extra)
     {
+        $this->extractIndex = []; // POCOR-9965: the index belongs to this render's data
 //        Log::debug('@ExcelReportBehavior::generateExcel START'); //[TEMP-LOG]
         $worksheetCount = 0;
         foreach ($objSpreadsheet->getWorksheetIterator() as $objWorksheet) {
@@ -856,7 +864,13 @@ class ExcelReportBehavior extends Behavior
         ////Log::debug('ExcelReportBehavior >>> saveFile: ' . $format); //[TEMP-LOG]
 
         // Write XLSX FIRST (before any LibreOffice modifies it)
+        // POCOR-9965: report cards ('preCalculateFormulas' => false) do not calculate every formula in the workbook
+        // while saving. Their templates carry a second, unprinted ranking sheet with thousands of SUMIF(OFFSET())
+        // formulas; calculating all of them took about 12 of the 17 CPU minutes per student, while the PDF needs only
+        // the formulas of the printed sheets (calculated when the PDF is made). The file is marked to recalculate when
+        // opened in Excel or LibreOffice.
         $writer = IOFactory::createWriter($objSpreadsheet, 'Xlsx');
+        $writer->setPreCalculateFormulas((bool)$this->getConfig('preCalculateFormulas'));
         $writer->save($filepath);
 
         // Now that XLSX is safely saved — create copy for PDF
@@ -866,6 +880,13 @@ class ExcelReportBehavior extends Behavior
             $this->savePDF($pdfSpreadsheet, $filepath, $student_id, $report_card_id);
         }
         $writer = IOFactory::createWriter($objSpreadsheet, 'Xlsx');
+        $writer->setPreCalculateFormulas((bool)$this->getConfig('preCalculateFormulas')); // POCOR-9965: see above
+        if (!$this->getConfig('preCalculateFormulas')) {
+            // POCOR-9965: this is the file users download. Without pre-calculation the writer stores 0 as every
+            // formula's result, and LibreOffice (default settings) shows those zeros. With no stored result at all,
+            // Excel and LibreOffice calculate each formula when the file is opened.
+            $writer->setOffice2003Compatibility(true);
+        }
         $writer->save($filepath);
         // Cleanup
         $objSpreadsheet->disconnectWorksheets();
@@ -1660,7 +1681,9 @@ class ExcelReportBehavior extends Behavior
 
     private function extractVarSafe(array $vars, string $path): array|\ArrayAccess
     {
-        $result = Hash::extract($vars, $path);
+        $candidates = $this->getConfig('indexedMatchLookup') ? $this->extractCandidates($vars, $path) : null;
+        // POCOR-9965: run Hash::extract on the candidate rows only, so the result is the same as on all rows
+        $result = $candidates === null ? Hash::extract($vars, $path) : Hash::extract($candidates, $path);
 
         if (!empty($result)) {
             return $result;
@@ -1672,6 +1695,60 @@ class ExcelReportBehavior extends Behavior
 
         // Return placeholder-style array for consistency with normal extract
         return [  ];
+    }
+
+    /**
+     * POCOR-9965: a "match" placeholder looks up one row per cell with a path such as
+     * "ClassAndLevelRanking.{n}[id=123].total_mark". Hash::extract() tests every row for every cell, so filling
+     * a sheet of N rows cost N x N (minutes per student for a level-wide ranking sheet). This returns
+     * [prefix => only the rows whose first filter value can equal the requested one], indexed once per render,
+     * so the caller's Hash::extract() gives the same result as on all rows. Returns null when the path is not
+     * of that simple form; the caller then searches all rows as before.
+     */
+    private function extractCandidates(array $vars, string $path): ?array
+    {
+        if (!preg_match('/^(\w+)\.\{n\}\[(\w+)=([^\]\/\s][^\]]*)\]/', $path, $m)) {
+            return null;
+        }
+        [, $prefix, $attr, $value] = $m;
+        if (!isset($vars[$prefix]) || !is_array($vars[$prefix])) {
+            return null;
+        }
+        $indexKey = $prefix . '|' . $attr . '|' . count($vars[$prefix]);
+        if (!isset($this->extractIndex[$indexKey])) {
+            $index = ['always' => []];
+            foreach ($vars[$prefix] as $key => $row) {
+                if (!is_numeric($key) || !(is_array($row) || $row instanceof \ArrayAccess)) {
+                    continue; // {n} only takes numeric keys, and conditions only match arrays
+                }
+                $present = is_array($row) ? array_key_exists($attr, $row) : $row->offsetExists($attr);
+                if (!$present) {
+                    continue; // a missing attribute never matches
+                }
+                $prop = $row[$attr];
+                if ($prop === null || is_string($prop) || is_int($prop) || is_float($prop)) {
+                    $index[$this->looseKey((string)$prop)][$key] = $row;
+                } else {
+                    $index['always'][$key] = $row; // booleans and other types: not indexed
+                }
+            }
+            $this->extractIndex[$indexKey] = $index;
+        }
+        $index = $this->extractIndex[$indexKey];
+        if (!empty($index['always'])) {
+            return null; // rare value types: search all rows as before
+        }
+
+        return [$prefix => $index[$this->looseKey($value)] ?? []];
+    }
+
+    /**
+     * Values that PHP's loose == can treat as equal get the same key: numeric strings compare as numbers,
+     * other strings as strings.
+     */
+    private function looseKey(string $value): string
+    {
+        return is_numeric($value) ? 'n' . (string)(float)$value : 's' . $value;
     }
 
     private function combineVarSafe(array $vars, string $keyPath, string $valuePath): array

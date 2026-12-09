@@ -12,6 +12,7 @@ use DateTime;
 use Cake\Console\Shell;
 use Cake\I18n\FrozenTime;
 use Cake\Datasource\ConnectionManager;
+use Cake\Core\Configure;
 
 class GenerateAllReportCardsShell extends Shell
 {
@@ -31,9 +32,11 @@ class GenerateAllReportCardsShell extends Shell
         $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $timeZone = $ConfigItems->value("time_zone");
         date_default_timezone_set($timeZone);//POCOR-7067 Ends
-        if (!empty($this->args[0]) && !empty($this->args[1])) {
+        // POCOR-9965: a new worker that would exceed the per-server limit stops here, before taking a student.
+        if (!empty($this->args[0]) && !empty($this->args[1]) && !$this->workerLimitReached()) {
             $systemProcessId = $this->SystemProcesses->addProcess('GenerateAllReportCards', getmypid(), $this->args[0], '', $this->args[1]);
             $this->SystemProcesses->updateProcess($systemProcessId, null, $this->SystemProcesses::RUNNING, 0);
+            $this->markStaleRunningAsError();
 
             $recordToProcess = $this->ReportCardProcesses->find()
                 ->select([
@@ -108,6 +111,88 @@ class GenerateAllReportCardsShell extends Shell
         } catch (\Exception $exception) {
             $this->out($exception->getMessage());
         }
+    }
+
+    /**
+     * POCOR-9965/POCOR-9966: report cards whose worker is gone (RUNNING, last updated more than
+     * ReportCardProcessesTable::STALE_RUNNING_MINUTES ago) are marked as errors, so Generate can queue them again.
+     * Same rule as the Report Cards status and Processes pages.
+     */
+    private function markStaleRunningAsError(): void
+    {
+        try {
+            $marked = $this->ReportCardProcesses->markStaleRunningAsError();
+            if ($marked > 0) {
+                $this->out('Marked ' . $marked . ' report cards stuck in progress for over '
+                    . $this->ReportCardProcesses::STALE_RUNNING_MINUTES . ' minutes as errors');
+            }
+        } catch (\Throwable $e) {
+            $this->out('Could not mark stuck report cards as errors: ' . $e->getMessage());
+            unset($e); // release it so it can't keep the DB connection open past the disconnect
+        }
+    }
+
+    /**
+     * POCOR-9965: limit the report card workers of this site on this server.
+     * A Generate click starts a new worker chain whenever it counts 3 or fewer running worker records, and a chain is
+     * not counted for a moment at each hand-over, so frequent clicks keep adding chains. A new worker therefore counts
+     * the workers of this site on this server that started before it; if that already reaches the limit it stops
+     * (its chain ends). The oldest workers always continue, so the count settles at the limit and never drops to 0.
+     * Limit: 'ReportCards.maxWorkersPerServer' (default 3). Needs Linux /proc; elsewhere nothing changes.
+     */
+    private function workerLimitReached(): bool
+    {
+        $limit = (int)Configure::read('ReportCards.maxWorkersPerServer', 3);
+        if ($limit < 1 || !is_readable('/proc/self/stat')) {
+            return false;
+        }
+        $older = $this->countOlderWorkers();
+        if ($older >= $limit) {
+            sleep(2); // at a hand-over the previous worker of this chain may still be exiting: count again
+            $older = $this->countOlderWorkers();
+        }
+        if ($older >= $limit) {
+            $this->out('Not starting: ' . $older . ' older report card workers already running on this server (limit ' . $limit . ')');
+            return true;
+        }
+        return false;
+    }
+
+    private function countOlderWorkers(): int
+    {
+        $script = realpath(ROOT . DS . 'bin' . DS . 'cake.php'); // bin/cake starts workers with this resolved path
+        $myPid = getmypid();
+        $myStart = $this->processStartTicks($myPid);
+        if ($script === false || $myStart === null) {
+            return 0;
+        }
+        $older = 0;
+        foreach (glob('/proc/[0-9]*', GLOB_ONLYDIR) ?: [] as $dir) {
+            $pid = (int)basename($dir);
+            if ($pid === $myPid) {
+                continue;
+            }
+            $argv = explode("\0", (string)@file_get_contents($dir . '/cmdline'));
+            if (($argv[1] ?? '') !== $script || ($argv[2] ?? '') !== 'GenerateAllReportCards') {
+                continue;
+            }
+            $start = $this->processStartTicks($pid);
+            if ($start !== null && ($start < $myStart || ($start === $myStart && $pid < $myPid))) {
+                $older++;
+            }
+        }
+        return $older;
+    }
+
+    private function processStartTicks(int $pid): ?int
+    {
+        $stat = @file_get_contents('/proc/' . $pid . '/stat');
+        $end = $stat === false ? false : strrpos($stat, ')');
+        if ($end === false) {
+            return null;
+        }
+        $fields = explode(' ', substr($stat, $end + 2)); // fields from no. 3 (state) on; no. 22 is the start time
+        return isset($fields[19]) ? (int)$fields[19] : null;
     }
 
     private function recursiveCallToMyself($args)
