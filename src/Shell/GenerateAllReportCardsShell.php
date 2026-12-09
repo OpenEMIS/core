@@ -11,6 +11,7 @@ use Cake\I18n\Date;
 use DateTime;
 use Cake\Console\Shell;
 use Cake\I18n\FrozenTime;
+use Cake\Datasource\ConnectionManager;
 
 class GenerateAllReportCardsShell extends Shell
 {
@@ -104,6 +105,14 @@ class GenerateAllReportCardsShell extends Shell
 
     private function recursiveCallToMyself($args)
     {
+        // POCOR-9965: close this worker's database connection before starting the next worker.
+        // The child inherits the open socket and this process ends with kill -9 (no clean close),
+        // so without this every student processed left one idle connection open on MySQL.
+        try {
+            ConnectionManager::get('default')->getDriver()->disconnect();
+        } catch (\Exception $ex) {
+            $this->out('error : ' . __METHOD__ . ' could not disconnect before spawning : ' . $ex->getMessage());
+        }
         $cmd = ROOT . DS . 'bin' . DS . 'cake GenerateAllReportCards ' . $args[0] . " " . $args[1];
         $logs = ROOT . DS . 'logs' . DS . 'GenerateAllReportCards.log & echo $!';
         $shellCmd = $cmd . ' >> ' . $logs;

@@ -2176,8 +2176,10 @@ class ReportCardStatusesTable extends ControllerActionTable
             $pId = !empty($processData['process_id']) ? $processData['process_id'] : 0;
             $createdDate = $processData['created'];
 
-            $expiryDate = clone($createdDate);
-            $expiryDate->addMinutes(30);
+            // POCOR-9965: 'created' is an immutable date, so addMinutes() returns a new object.
+            // The old clone + addMinutes() discarded it, so every click expired (and killed) every
+            // running worker and the MAX_PROCESSES limit never held.
+            $expiryDate = $createdDate->addMinutes(30);
             $today = Time::now();
 
             if ($expiryDate < $today) {
