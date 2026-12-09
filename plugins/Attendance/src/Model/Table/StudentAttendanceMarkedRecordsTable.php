@@ -384,12 +384,17 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
         $period = $options['attendance_period_id']; //POCOR-8383
         $subjectId = isset($options['subject_id']) ? (int)$options['subject_id'] : 0; //POCOR-9617
 
+        // POCOR-9960: build every result on the $query passed in. RestfulV2Component calls
+        // $query->find('NoScheduledClass') and ignores the return value, so a new $this->find()
+        // left the API running its own unfiltered query (_limit=0): the whole table was loaded
+        // and PHP died at the 2 GB memory limit.
+
         // POCOR-9955: no toggling of No Scheduled Class in a non-editable Academic Period;
         // return the current state unchanged so the page simply reloads it
         if (!$this->isAcademicPeriodEditable((int)$academicPeriodId)) {
             $storedPeriod    = ($subjectId > 0) ? 0 : (int)$period;
             $storedSubjectId = ($subjectId > 0) ? $subjectId : 0;
-            return $this->find()->where([
+            return $query->where([
                 $this->aliasField('institution_class_id') => $institutionClassId,
                 $this->aliasField('education_grade_id')   => $educationGradeId,
                 $this->aliasField('institution_id')       => $institutionId,
@@ -440,7 +445,7 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
                 'no_scheduled_class'   => 1,
             ]);
             // Log::debug('[TEMP-LOG] findNoScheduledClass: UNDO complete — deleted=' . $deleted . ' rows');
-            return $this->find()->where([
+            return $query->where([
                 $this->aliasField('institution_class_id') => $institutionClassId,
                 $this->aliasField('institution_id')       => $institutionId,
                 $this->aliasField('academic_period_id')   => $academicPeriodId,
@@ -548,7 +553,7 @@ class StudentAttendanceMarkedRecordsTable extends AppTable
         //POCOR-9617: return a fresh query that confirms the saved record exists,
         //so the restful API returns total > 0 and the JS sets isMarked = true
         //POCOR-9652: use storedPeriod/storedSubjectId so subject-based rows are found correctly
-        $query = $this->find()->where([
+        $query = $query->where([
             $this->aliasField('institution_class_id') => $institutionClassId,
             $this->aliasField('education_grade_id')   => $educationGradeId,
             $this->aliasField('institution_id')       => $institutionId,
