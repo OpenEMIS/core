@@ -86,6 +86,10 @@ class GenerateAllReportCardsShell extends Shell
                     // Release it: its stack trace can hold DB objects, which would stop the disconnect before spawning from closing the socket.
                     unset($e);
                 }
+                // POCOR-9965: a failed render does not delete its temp logo; remove it here.
+                if (isset($excelParams['temp_logo']) && is_file($excelParams['temp_logo'])) {
+                    @unlink($excelParams['temp_logo']);
+                }
 
                 $this->out('End generating report card for Student Two ' . $recordToProcess['student_id'] . ' (' . FrozenTime::now() . ')');
                 $this->SystemProcesses->updateProcess($systemProcessId, FrozenTime::now(), $this->SystemProcesses::COMPLETED);
@@ -125,6 +129,7 @@ class GenerateAllReportCardsShell extends Shell
         if (is_executable('/bin/bash')) {
             $shellCmd = '/bin/bash -c ' . escapeshellarg($closeInheritedFds . 'exec ' . $cmd) . ' >> ' . $logs;
         } else {
+            $this->out('warning: /bin/bash not found, starting next worker without closing inherited file descriptors');
             $shellCmd = $cmd . ' >> ' . $logs; // no bash: start it as before
         }
         try {
