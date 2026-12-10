@@ -38,7 +38,7 @@ class ReportCardProcessesTable extends ControllerActionTable
      * POCOR-9966: most report card workers (GenerateAllReportCards) running at once.
      * Generate / Generate All and the Automate shell start a new worker only while fewer than this are running, and
      * a new worker stops before taking a student when this many older ones already run on its server.
-     * Set it with 'ReportCards.maxWorkersPerServer' (config/app.php, app_local.php or REPORT_CARD_MAX_WORKERS).
+     * Set it with 'ReportCards.maxWorkersPerServer' in app_local.php (default in config/app.php).
      * At least 1: 0 or less would stop all report card generation.
      */
     public static function maxWorkers(): int
