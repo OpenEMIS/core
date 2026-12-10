@@ -2052,8 +2052,8 @@ class ReportCardStatusesTable extends ControllerActionTable
         $alreadyQueued = [];
         $studentIds = array_map(fn($classStudent) => $classStudent->student_id, $classStudents);
         if (!empty($studentIds)) {
-            $queuedIds = $ReportCardProcesses->find()
-                ->select([$ReportCardProcesses->aliasField('student_id')])
+            $queuedRows = $ReportCardProcesses->find()
+                ->select([$ReportCardProcesses->aliasField('student_id'), $ReportCardProcesses->aliasField('status')])
                 ->where([
                     $ReportCardProcesses->aliasField('report_card_id') => $reportCardId,
                     $ReportCardProcesses->aliasField('institution_class_id') => $institutionClassId,
@@ -2061,12 +2061,35 @@ class ReportCardStatusesTable extends ControllerActionTable
                     $ReportCardProcesses->aliasField('status IN') => [$ReportCardProcesses::NEW_PROCESS, $ReportCardProcesses::RUNNING],
                 ])
                 ->disableHydration()
-                ->all()
-                ->extract('student_id')
-                ->toList();
-            $alreadyQueued = array_flip($queuedIds);
+                ->toArray();
+            $runningIds = [];
+            foreach ($queuedRows as $queuedRow) {
+                $alreadyQueued[$queuedRow['student_id']] = true;
+                if ((int)$queuedRow['status'] === $ReportCardProcesses::RUNNING) {
+                    $runningIds[] = $queuedRow['student_id'];
+                }
+            }
+            // POCOR-9966: a student being generated now may be generated from data loaded before this click (e.g. a
+            // corrected mark). Their row stays RUNNING (so no second worker takes them) and is marked "run again":
+            // 'created' = the worker's claim stamp ('modified') + 1 second, set by MySQL from the row itself, so no
+            // clock or time zone is compared (ORM and plain-string stamps can be in different zones). When the worker
+            // finishes, a marked row goes back to the queue instead of being completed
+            // (ReportCardsTable::onExcelTemplateAfterGenerate), and is generated again.
+            if (!empty($runningIds)) {
+                $ReportCardProcesses->updateAll(
+                    ['created' => $ReportCardProcesses->query()->newExpr('modified + INTERVAL 1 SECOND')],
+                    [
+                        'report_card_id' => $reportCardId,
+                        'institution_class_id' => $institutionClassId,
+                        'student_id IN' => $runningIds,
+                        'status' => $ReportCardProcesses::RUNNING,
+                        'modified IS NOT' => null,
+                    ]
+                );
+            }
             if (!empty($alreadyQueued)) {
-                Log::write('debug', 'Report card ' . $reportCardId . ' class ' . $institutionClassId . ': ' . count($alreadyQueued) . ' students already queued, not queued again');
+                Log::write('debug', 'Report card ' . $reportCardId . ' class ' . $institutionClassId . ': ' . count($alreadyQueued)
+                    . ' students already queued, not queued again; ' . count($runningIds) . ' of them being generated, to be generated again when done');
             }
         }
 

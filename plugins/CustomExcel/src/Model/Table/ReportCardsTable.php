@@ -48,6 +48,7 @@ class ReportCardsTable extends AppTable
             'lockSheets' => true,
             'preCalculateFormulas' => false, // POCOR-9965: see ExcelReportBehavior::saveFile()
             'indexedMatchLookup' => true, // POCOR-9965: see ExcelReportBehavior::extractCandidates()
+            'cacheFormulaValues' => true, // POCOR-9966: see FormulaValueCache
             'variables' => [
                 'ReportCards',
                 'InstitutionStudentsReportCards',
@@ -269,8 +270,6 @@ class ReportCardsTable extends AppTable
         $filepath = $extra['file_path'];
         $fileContent = file_get_contents($filepath);
 //        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate read file size=' . strlen($fileContent) . ' bytes'); //[TEMP-LOG]
-        $status = $StudentsReportCards::GENERATED;
-
         //POCOR-6716[START]
         $ConfigItems = self::getDynamicTableInstance('Configuration.ConfigItems'); // POCOR-9162
         $timeZone = $ConfigItems->value("time_zone");
@@ -279,49 +278,46 @@ class ReportCardsTable extends AppTable
 //        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate using timezone=' . $timeZone . ' current=' . $currentTimeZone); //[TEMP-LOG]
         //POCOR-6716[END]
 
+        //POCOR-7319 starts
+        //saving generated report card entries in reprt_card_processes_table
+        $ReportCardProcesses = self::getDynamicTableInstance('ReportCard.ReportCardProcesses'); // POCOR-9162
+        $processKeys = [
+            'report_card_id' => $params['report_card_id'],
+            'institution_class_id' => $params['institution_class_id'],
+            'student_id' => $params['student_id'],
+        ];
+        // POCOR-9966: Generate clicked while this student was being generated marks the row "run again" by setting
+        // 'created' to exactly the worker's claim stamp ('modified') + 1 second (see
+        // ReportCardStatusesTable::addReportCardsToProcesses); an exact match, not a clock comparison, so time zones
+        // cannot trigger or hide it. The data may have changed after this run loaded it, so the row goes back to the
+        // queue instead of being completed. One statement, so a click between reading and writing cannot be lost.
+        $_now = FrozenTime::parse('now')->i18nFormat('yyyy-MM-dd HH:mm:ss');
+        $ReportCardProcesses->updateAll([
+            'status' => $ReportCardProcesses->query()->newExpr(sprintf(
+                'CASE WHEN modified IS NOT NULL AND created = modified + INTERVAL 1 SECOND THEN %d ELSE %d END',
+                \ReportCard\Model\Table\ReportCardProcessesTable::NEW_PROCESS,
+                \ReportCard\Model\Table\ReportCardProcessesTable::COMPLETED
+            )),
+            'modified' => $_now, // after status: MySQL applies SET left to right, so status sees the claim stamp
+        ], $processKeys);
+        $runAgain = $ReportCardProcesses->exists($processKeys + [
+            'status' => \ReportCard\Model\Table\ReportCardProcessesTable::NEW_PROCESS,
+        ]);
+        if ($runAgain) {
+            Log::write('debug', 'POCOR-9966: report card ' . $params['report_card_id'] . ' student ' . $params['student_id']
+                . ' was requested again while being generated; queued again');
+        }
+        //POCOR-7319 ends
+
 //        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate updating InstitutionStudentsReportCards with file'); //[TEMP-LOG]
-        // save file
+        // save file (POCOR-9966: still In progress when it is queued again, so it is not taken as final)
         $updateResult = $StudentsReportCards->updateAll([
-            'status' => $status,
+            'status' => $runAgain ? $StudentsReportCards::IN_PROGRESS : $StudentsReportCards::GENERATED,
             'completed_on' => $currentTimeZone, //POCOR-6716
             'file_name' => $fileName,
             'file_content' => $fileContent
         ], $params);
 //        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate update affected rows=' . $updateResult); //[TEMP-LOG]
-
-        //POCOR-7319 starts
-        //saving generated report card entries in reprt_card_processes_table
-        $ReportCardProcesses = self::getDynamicTableInstance('ReportCard.ReportCardProcesses'); // POCOR-9162
-//        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate querying ReportCardProcesses to update status'); //[TEMP-LOG]
-        $ReportCardProcessesData = $ReportCardProcesses->find()
-            ->where([
-                'report_card_id' => $params['report_card_id'],
-                'institution_class_id' => $params['institution_class_id'],
-                'student_id' => $params['student_id']])->toArray();
-
-//        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate found ' . count($ReportCardProcessesData) . ' ReportCardProcesses records'); //[TEMP-LOG]
-
-        if (!empty($ReportCardProcessesData)) {
-            $savedCount = 0;
-            foreach ($ReportCardProcessesData as $key => $val) {
-                $todayDate = FrozenTime::parse('now');
-                $_now = $todayDate->i18nFormat('yyyy-MM-dd HH:mm:ss');
-                $status = $ReportCardProcesses::COMPLETED;
-                $modified = $_now;
-                $ReportCardProcessesEntity = $this->patchEntity($val, ['status' => $status, 'modified' => $modified], ['validate' => false]);
-
-                $saved = $ReportCardProcesses->save($ReportCardProcessesEntity);
-                if ($saved) {
-                    $savedCount++;
-                } else {
-//                    Log::error('@ReportCardsTable::onExcelTemplateAfterGenerate FAILED to update ReportCardProcesses id=' . $val->id); //[TEMP-LOG]
-                }
-            }
-//            Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate updated ' . $savedCount . '/' . count($ReportCardProcessesData) . ' ReportCardProcesses to COMPLETED'); //[TEMP-LOG]
-        } else {
-//            Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate no ReportCardProcesses records found'); //[TEMP-LOG]
-        }
-        //POCOR-7319 ends
 
 
         // $ReportCardProcesses = self::getDynamicTableInstance('ReportCard.ReportCardProcesses');
@@ -3961,7 +3957,9 @@ class ReportCardsTable extends AppTable
         ORDER BY
             institution_subjects.name,
             'level_ranking',
-            'class_ranking';")->fetchAll(\PDO::FETCH_ASSOC);
+            'class_ranking',
+            institution_subject_students.institution_subject_id,
+            institution_subject_students.student_id;")->fetchAll(\PDO::FETCH_ASSOC); // POCOR-9966: last two keep the row order the same on every run (FormulaValueCache)
 
         $entity = $result = [];
         if (!empty($studentsData)) {

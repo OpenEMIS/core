@@ -42,6 +42,7 @@ class ExcelReportBehavior extends Behavior
         // Other reports using this behaviour keep the previous behaviour.
         'preCalculateFormulas' => true, // false: do not calculate every formula when saving the xlsx
         'indexedMatchLookup' => false,  // true: index rows once for "match" lookups instead of scanning all rows per cell
+        'cacheFormulaValues' => false,  // POCOR-9966: true: reuse slow formula results between students (FormulaValueCache)
     ];
 
     // function name and keyword pairs
@@ -877,6 +878,7 @@ class ExcelReportBehavior extends Behavior
         $pdfSpreadsheet = IOFactory::load($filepath);
 
         if ($format === 'pdf' || !empty($student_id)) {
+            $this->applyFormulaValueCache($pdfSpreadsheet, $report_card_id);
             $this->savePDF($pdfSpreadsheet, $filepath, $student_id, $report_card_id);
         }
         $writer = IOFactory::createWriter($objSpreadsheet, 'Xlsx');
@@ -892,6 +894,36 @@ class ExcelReportBehavior extends Behavior
         $objSpreadsheet->disconnectWorksheets();
         $pdfSpreadsheet->disconnectWorksheets();
         gc_collect_cycles();
+    }
+
+    /**
+     * POCOR-9966: in the copy used for the PDF, formulas whose inputs are the same as for an earlier student of this
+     * report card get that student's results as values instead of being calculated again (see FormulaValueCache).
+     * The downloaded xlsx is not affected. Any failure only means the PDF is calculated in full, as before.
+     */
+    private function applyFormulaValueCache($pdfSpreadsheet, $report_card_id): void
+    {
+        if (!$this->getConfig('cacheFormulaValues') || empty($report_card_id)) {
+            return;
+        }
+        try {
+            // the sheets savePDF() prints: report_cards.pdf_page_number, -1 or unset = all
+            $printed = $pdfSpreadsheet->getSheetCount();
+            $reportCard = TableRegistry::getTableLocator()->get('ReportCard.ReportCards')->find()
+                ->select(['pdf_page_number'])
+                ->where(['id' => $report_card_id])
+                ->disableHydration()
+                ->first();
+            if (!empty($reportCard) && (int)$reportCard['pdf_page_number'] > 0) {
+                $printed = (int)$reportCard['pdf_page_number'];
+            }
+            $start = microtime(true);
+            $stats = (new FormulaValueCache($pdfSpreadsheet))->apply($printed, 'report_card_' . (int)$report_card_id);
+            Log::write('debug', sprintf('POCOR-9966 formula cache, report card %d: %d group(s) reused (%d cells), %d stored, %.1fs',
+                $report_card_id, $stats['hits'], $stats['cells'], $stats['stored'], microtime(true) - $start));
+        } catch (\Throwable $e) {
+            Log::write('error', 'POCOR-9966 formula cache skipped: ' . $e->getMessage());
+        }
     }
 
     public function deleteFile($filepath)
