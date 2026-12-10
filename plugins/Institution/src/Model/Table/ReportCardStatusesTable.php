@@ -2204,7 +2204,8 @@ class ReportCardStatusesTable extends ControllerActionTable
             }
         }
 
-        if (count($runningProcess) <= self::MAX_PROCESSES) {
+        // POCOR-9966: same limit as the worker itself ('ReportCards.maxWorkersPerServer', default 3)
+        if (count($runningProcess) < \ReportCard\Model\Table\ReportCardProcessesTable::maxWorkers()) {
             $processModel = $this->getRegistryAlias();
             $passArray = [
                 'institution_id' => $institutionId,

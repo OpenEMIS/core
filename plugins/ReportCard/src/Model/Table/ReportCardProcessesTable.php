@@ -31,6 +31,21 @@ class ReportCardProcessesTable extends ControllerActionTable
     const STALE_RUNNING_MINUTES = 40;
     //POCOR-7989 end
 
+    // POCOR-9966: default for 'ReportCards.maxWorkersPerServer' (config/app.php); see maxWorkers()
+    const DEFAULT_MAX_WORKERS = 3;
+
+    /**
+     * POCOR-9966: most report card workers (GenerateAllReportCards) running at once.
+     * Generate / Generate All and the Automate shell start a new worker only while fewer than this are running, and
+     * a new worker stops before taking a student when this many older ones already run on its server.
+     * Set it with 'ReportCards.maxWorkersPerServer' (config/app.php, app_local.php or REPORT_CARD_MAX_WORKERS).
+     * At least 1: 0 or less would stop all report card generation.
+     */
+    public static function maxWorkers(): int
+    {
+        return max(1, (int)\Cake\Core\Configure::read('ReportCards.maxWorkersPerServer', self::DEFAULT_MAX_WORKERS));
+    }
+
 
     public function initialize(array $config): void
     {
@@ -452,47 +467,15 @@ class ReportCardProcessesTable extends ControllerActionTable
      */
     public function markStaleRunningAsError(?int $institutionId = null, int $limit = 1000): int
     {
-        $now = new DateTime();
-        $cutoff = (clone $now)->modify('-' . self::STALE_RUNNING_MINUTES . ' minutes')->format('Y-m-d H:i:s');
-        $staleWhere = [
-            'status' => self::RUNNING,
-            'modified IS NOT' => null,
-            'modified <' => $cutoff,
-        ];
-        if (!empty($institutionId)) {
-            $staleWhere['institution_id'] = $institutionId;
-        }
-
-        $stale = $this->find()
-            ->select(['report_card_id', 'student_id'])
-            ->where($staleWhere)
-            ->disableHydration()
-            ->limit($limit)
-            ->toArray();
-        if (empty($stale)) {
-            return 0;
-        }
-
-        $studentsByReportCard = [];
-        foreach ($stale as $row) {
-            $studentsByReportCard[$row['report_card_id']][] = $row['student_id'];
-        }
-        $StudentsReportCards = TableRegistry::getTableLocator()->get('Institution.InstitutionStudentsReportCards');
-        $marked = 0;
-        foreach ($studentsByReportCard as $reportCardId => $studentIds) {
-            $changed = $this->updateAll(
-                ['status' => self::ERROR, 'modified' => $now->format('Y-m-d H:i:s')],
-                $staleWhere + ['report_card_id' => $reportCardId, 'student_id IN' => $studentIds]
-            );
-            if ($changed > 0) {
-                $StudentsReportCards->updateAll(['status' => $StudentsReportCards::ERROR], [
-                    'report_card_id' => $reportCardId,
-                    'student_id IN' => $studentIds,
-                    'status IN' => [$StudentsReportCards::NEW_REPORT, $StudentsReportCards::IN_PROGRESS],
-                ]);
-            }
-            $marked += $changed;
-        }
+        // The rule itself is in StaleRunningReportCards, where it is unit tested.
+        $marked = \ReportCard\Model\StaleRunningReportCards::mark(
+            $this,
+            TableRegistry::getTableLocator()->get('Institution.InstitutionStudentsReportCards'),
+            new DateTime(),
+            self::STALE_RUNNING_MINUTES,
+            $institutionId,
+            $limit
+        );
         if ($marked > 0) {
             Log::write('debug', 'POCOR-9966: marked ' . $marked . ' report card(s) RUNNING for over '
                 . self::STALE_RUNNING_MINUTES . ' minutes as errors');

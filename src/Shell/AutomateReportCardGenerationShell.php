@@ -32,7 +32,8 @@ class AutomateReportCardGenerationShell extends Shell
 
         $iterationsToRun = $this->args[0];
 
-        if ($iterationsToRun > 0 && count($this->_totalRunningSystemProcesses()) <= $this->ReportCardStatuses::MAX_PROCESSES) {
+        // POCOR-9966: same limit as the worker itself ('ReportCards.maxWorkersPerServer', default 3)
+        if ($iterationsToRun > 0 && count($this->_totalRunningSystemProcesses()) < \ReportCard\Model\Table\ReportCardProcessesTable::maxWorkers()) {
             $recordToProcess = $this->_getRecordToProcess();
 
             if (!empty($recordToProcess)) {

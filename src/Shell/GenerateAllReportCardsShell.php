@@ -12,7 +12,6 @@ use DateTime;
 use Cake\Console\Shell;
 use Cake\I18n\FrozenTime;
 use Cake\Datasource\ConnectionManager;
-use Cake\Core\Configure;
 
 class GenerateAllReportCardsShell extends Shell
 {
@@ -138,12 +137,13 @@ class GenerateAllReportCardsShell extends Shell
      * not counted for a moment at each hand-over, so frequent clicks keep adding chains. A new worker therefore counts
      * the workers of this site on this server that started before it; if that already reaches the limit it stops
      * (its chain ends). The oldest workers always continue, so the count settles at the limit and never drops to 0.
-     * Limit: 'ReportCards.maxWorkersPerServer' (default 3). Needs Linux /proc; elsewhere nothing changes.
+     * Limit: ReportCardProcessesTable::maxWorkers() ('ReportCards.maxWorkersPerServer', default 3), the same limit
+     * Generate and the Automate shell use. Needs Linux /proc; elsewhere nothing changes.
      */
     private function workerLimitReached(): bool
     {
-        $limit = (int)Configure::read('ReportCards.maxWorkersPerServer', 3);
-        if ($limit < 1 || !is_readable('/proc/self/stat')) {
+        $limit = \ReportCard\Model\Table\ReportCardProcessesTable::maxWorkers();
+        if (!is_readable('/proc/self/stat')) {
             return false;
         }
         $older = $this->countOlderWorkers();
