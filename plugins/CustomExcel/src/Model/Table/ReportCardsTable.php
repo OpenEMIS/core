@@ -897,6 +897,7 @@ class ReportCardsTable extends AppTable
                 $academicPeriodName = (string)$AcademicPeriods->find()
                     ->select([$AcademicPeriods->aliasField('name')])
                     ->where([$AcademicPeriods->aliasField('id') => $params['academic_period_id']])
+                    ->all() // SOGYMOE-590: extract() on a query is deprecated in CakePHP 5; same result via the result set
                     ->extract('name')
                     ->first();
             }
@@ -1794,6 +1795,7 @@ class ReportCardsTable extends AppTable
             $schoolDays = $AcademicPeriods->find()
                 ->select([$AcademicPeriods->aliasField('school_days')])
                 ->where([$AcademicPeriods->aliasField('id') => $params['academic_period_id']])
+                ->all() // SOGYMOE-590: extract() on a query is deprecated in CakePHP 5; same result via the result set
                 ->extract('school_days')
                 ->first();
 
