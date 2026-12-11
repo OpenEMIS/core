@@ -2146,16 +2146,16 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
     //POCOR-9622 -- Updated the cumulative gpa calculations as per new requirement.
     //POCOR-9969 -- Per client confirmation, enrollment status is NOT used to decide this.
     //When a student has more than one enrollment in the same grade (same education_grades
-    //code -- e.g. repeated a grade, or re-enrolled in it for any other reason), only the
-    //chronologically latest enrollment's GPA should count toward cumulative GPA; every
-    //earlier enrollment in that same grade is excluded (see the NOT EXISTS block below).
-    //KNOWN LIMITATION, intentionally not handled here (flagged for a follow-up ticket):
-    //a GPA row's institution_id can disagree with whichever institution_students enrollment
-    //was actually active on that GPA term's calendar start_date, when a student cycles
-    //through several institutions within a single term (e.g. transfers out and back to the
-    //same institution more than once in one term). In that rare case this method can resolve
-    //the wrong enrollment and wrongly exclude a GPA row that should still count. Verified
-    //safe for a normal repeated grade and for an ordinary single transfer.
+    //code -- e.g. repeated a grade, or re-enrolled in it for any other reason), the earlier
+    //attempt's GPA is excluded from the average once a LATER ACADEMIC PERIOD's enrollment in
+    //that same grade code exists (see the NOT EXISTS block below). Deliberately comparing
+    //academic_periods.start_date (not raw enrollment start_date) so a mid-year transfer
+    //within the SAME academic period is never mistaken for a repeat -- that's the same
+    //attempt split across institutions, not a new one. The exclusion is also anchored to
+    //grade_mapping.main_start_date (the target term actually being calculated), not to the
+    //GPA row's own term, so recalculating an OLD period's own CGPA never excludes that
+    //period's own rows just because a later repeat now exists -- preserving historical
+    //records, per the client's explicit requirement.
     private static function getCumulativeGpaForStudentGpa(
         int $institutionId,
         int $studentId,
@@ -2185,11 +2185,14 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
                     SELECT
                         egcg.main_education_grade_id,
                         egg.id AS main_education_grade_gpa_id,
+                        main_ap.start_date AS main_ap_start_date,
                         prev_grade.id AS education_grade_id,
                         prev_egg.id AS education_grades_gpa_id
                     FROM education_grades_cumulative_gpa AS egcg
                     INNER JOIN education_grades_gpa AS egg
                         ON egcg.main_education_grade_id = egg.education_grade_id
+                    INNER JOIN academic_periods AS main_ap
+                        ON main_ap.id = egg.academic_period_id
                     INNER JOIN education_grades AS current_grade
                         ON current_grade.id = egcg.education_grade_id
                     INNER JOIN education_grades AS prev_grade
@@ -2204,62 +2207,37 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
                     ON inner_isg.education_grade_id = grade_mapping.education_grade_id
                     AND inner_isg.education_grades_gpa_id = grade_mapping.education_grades_gpa_id
                 WHERE inner_isg.student_id IN ($studentId)
-                    -- POCOR-9969: drop this GPA row if the enrollment it came from has been
-                    -- superseded by a strictly later enrollment in the SAME grade (matched by
-                    -- education_grades.code, same as the bridge above). Status is deliberately
-                    -- not checked anywhere in this condition -- per client confirmation, only
-                    -- recency decides which enrollment's GPA counts when a grade was repeated
-                    -- or re-enrolled in for any reason. The later enrollment is intentionally
-                    -- NOT restricted to the same institution, since the newer attempt may be at
-                    -- a different institution (e.g. a transfer).
-                    --
-                    -- institution_students_gpa has no direct foreign key to the specific
-                    -- institution_students row it came from, only student+grade+period+
-                    -- institution -- which is ambiguous when a student left and later returned
-                    -- to the SAME institution for the same grade/period (two separate stints,
-                    -- one match). So this_ist is first resolved deterministically: among the
-                    -- (possibly several) candidate stints, take the one that had already
-                    -- started as of this GPA row's own term start date, with no other
-                    -- candidate stint starting any closer to (but still before) that date --
-                    -- i.e. whichever stint was actually active when this term's GPA was
-                    -- earned. Only once that specific stint is resolved do we check whether
-                    -- IT has a later sibling sharing the same grade code.
+                    -- POCOR-9969: drop this GPA row if the student has an enrollment in the
+                    -- SAME grade (matched by education_grades.code) in a LATER ACADEMIC PERIOD
+                    -- that had already started as of the academic period of the target
+                    -- currently being calculated (grade_mapping.main_ap_start_date). Comparing
+                    -- academic_periods.start_date throughout (never raw institution_students.
+                    -- start_date, which lags the period's own start_date by a few days of
+                    -- admin processing and caused this to misfire for the first term right
+                    -- after a repeat) is deliberate on two fronts: (1) a mid-year transfer
+                    -- between institutions within the SAME academic period is the same
+                    -- attempt, not a repeat, and must never be excluded; (2) recalculating an
+                    -- OLD period's own CGPA is unaffected by a repeat that happens later --
+                    -- that period's own rows are never excluded by something that, as of that
+                    -- period, hadn't happened yet. Status is deliberately not checked -- per
+                    -- client confirmation, only recency (by academic period) decides which
+                    -- enrollment's GPA counts when a grade was repeated or re-enrolled in for
+                    -- any reason.
                     AND NOT EXISTS (
                         SELECT 1
-                        FROM education_grades_gpa AS this_term
-                        WHERE this_term.id = inner_isg.education_grades_gpa_id
-                            AND EXISTS (
-                                SELECT 1
-                                FROM institution_students AS this_ist
-                                INNER JOIN education_grades AS this_grade
-                                    ON this_grade.id = this_ist.education_grade_id
-                                WHERE this_ist.student_id = inner_isg.student_id
-                                    AND this_ist.education_grade_id = inner_isg.education_grade_id
-                                    AND this_ist.academic_period_id = inner_isg.academic_period_id
-                                    AND this_ist.institution_id = inner_isg.institution_id
-                                    AND this_ist.start_date <= this_term.start_date
-                                    AND NOT EXISTS (
-                                        SELECT 1
-                                        FROM institution_students AS closer_ist
-                                        WHERE closer_ist.student_id = this_ist.student_id
-                                            AND closer_ist.education_grade_id = this_ist.education_grade_id
-                                            AND closer_ist.academic_period_id = this_ist.academic_period_id
-                                            AND closer_ist.institution_id = this_ist.institution_id
-                                            AND closer_ist.id <> this_ist.id
-                                            AND closer_ist.start_date > this_ist.start_date
-                                            AND closer_ist.start_date <= this_term.start_date
-                                    )
-                                    AND EXISTS (
-                                        SELECT 1
-                                        FROM institution_students AS later_ist
-                                        INNER JOIN education_grades AS later_grade
-                                            ON later_grade.id = later_ist.education_grade_id
-                                            AND later_grade.code = this_grade.code
-                                        WHERE later_ist.student_id = this_ist.student_id
-                                            AND later_ist.id <> this_ist.id
-                                            AND later_ist.start_date > this_ist.start_date
-                                    )
-                            )
+                        FROM institution_students AS later_ist
+                        INNER JOIN education_grades AS later_grade
+                            ON later_grade.id = later_ist.education_grade_id
+                        INNER JOIN education_grades AS this_grade
+                            ON this_grade.id = inner_isg.education_grade_id
+                            AND this_grade.code = later_grade.code
+                        INNER JOIN academic_periods AS later_ap
+                            ON later_ap.id = later_ist.academic_period_id
+                        INNER JOIN academic_periods AS this_ap
+                            ON this_ap.id = inner_isg.academic_period_id
+                        WHERE later_ist.student_id = inner_isg.student_id
+                            AND later_ap.start_date > this_ap.start_date
+                            AND later_ap.start_date <= grade_mapping.main_ap_start_date
                     )
                 GROUP BY
                     inner_isg.student_id,
@@ -2270,7 +2248,6 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
             ";
 
 
-        $result = $connection->execute($sql)->fetch('assoc');
         $results = $connection->execute($sql)->fetchAll('assoc');
 
         foreach ($results as $row) {
