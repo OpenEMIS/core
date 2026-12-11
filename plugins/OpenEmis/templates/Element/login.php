@@ -23,6 +23,17 @@ $icon = strpos($_productName, 'School') !== false ? '_school' : '';
 				}
 			}
 		})();
+		//POCOR-9962: clear cached alert translations (alert.svc.js) at login
+		(function() {
+			try {
+				for (var i = sessionStorage.length - 1; i >= 0; i--) {
+					var k = sessionStorage.key(i);
+					if (k && k.indexOf('oe.alertTr.') === 0) {
+						sessionStorage.removeItem(k);
+					}
+				}
+			} catch(e) {}
+		})();
 	</script>
 	<?php
 		echo $this->Html->meta(['name' => 'viewport', 'content' => 'width=320, initial-scale=1']);
