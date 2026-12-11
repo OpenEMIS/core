@@ -2144,6 +2144,18 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
     }
 
     //POCOR-9622 -- Updated the cumulative gpa calculations as per new requirement.
+    //POCOR-9969 -- Per client confirmation, enrollment status is NOT used to decide this.
+    //When a student has more than one enrollment in the same grade (same education_grades
+    //code -- e.g. repeated a grade, or re-enrolled in it for any other reason), only the
+    //chronologically latest enrollment's GPA should count toward cumulative GPA; every
+    //earlier enrollment in that same grade is excluded (see the NOT EXISTS block below).
+    //KNOWN LIMITATION, intentionally not handled here (flagged for a follow-up ticket):
+    //a GPA row's institution_id can disagree with whichever institution_students enrollment
+    //was actually active on that GPA term's calendar start_date, when a student cycles
+    //through several institutions within a single term (e.g. transfers out and back to the
+    //same institution more than once in one term). In that rare case this method can resolve
+    //the wrong enrollment and wrongly exclude a GPA row that should still count. Verified
+    //safe for a normal repeated grade and for an ordinary single transfer.
     private static function getCumulativeGpaForStudentGpa(
         int $institutionId,
         int $studentId,
@@ -2152,7 +2164,7 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
         int $educationGradeGpaId
         ): float {
         $connection = ConnectionManager::get('default');
-        
+
         $sql = "SELECT
                 isg.id,
                 isg.student_id,
@@ -2191,7 +2203,64 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
                 INNER JOIN institution_students_gpa AS inner_isg
                     ON inner_isg.education_grade_id = grade_mapping.education_grade_id
                     AND inner_isg.education_grades_gpa_id = grade_mapping.education_grades_gpa_id
-                WHERE inner_isg.student_id IN ($studentId) 
+                WHERE inner_isg.student_id IN ($studentId)
+                    -- POCOR-9969: drop this GPA row if the enrollment it came from has been
+                    -- superseded by a strictly later enrollment in the SAME grade (matched by
+                    -- education_grades.code, same as the bridge above). Status is deliberately
+                    -- not checked anywhere in this condition -- per client confirmation, only
+                    -- recency decides which enrollment's GPA counts when a grade was repeated
+                    -- or re-enrolled in for any reason. The later enrollment is intentionally
+                    -- NOT restricted to the same institution, since the newer attempt may be at
+                    -- a different institution (e.g. a transfer).
+                    --
+                    -- institution_students_gpa has no direct foreign key to the specific
+                    -- institution_students row it came from, only student+grade+period+
+                    -- institution -- which is ambiguous when a student left and later returned
+                    -- to the SAME institution for the same grade/period (two separate stints,
+                    -- one match). So this_ist is first resolved deterministically: among the
+                    -- (possibly several) candidate stints, take the one that had already
+                    -- started as of this GPA row's own term start date, with no other
+                    -- candidate stint starting any closer to (but still before) that date --
+                    -- i.e. whichever stint was actually active when this term's GPA was
+                    -- earned. Only once that specific stint is resolved do we check whether
+                    -- IT has a later sibling sharing the same grade code.
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM education_grades_gpa AS this_term
+                        WHERE this_term.id = inner_isg.education_grades_gpa_id
+                            AND EXISTS (
+                                SELECT 1
+                                FROM institution_students AS this_ist
+                                INNER JOIN education_grades AS this_grade
+                                    ON this_grade.id = this_ist.education_grade_id
+                                WHERE this_ist.student_id = inner_isg.student_id
+                                    AND this_ist.education_grade_id = inner_isg.education_grade_id
+                                    AND this_ist.academic_period_id = inner_isg.academic_period_id
+                                    AND this_ist.institution_id = inner_isg.institution_id
+                                    AND this_ist.start_date <= this_term.start_date
+                                    AND NOT EXISTS (
+                                        SELECT 1
+                                        FROM institution_students AS closer_ist
+                                        WHERE closer_ist.student_id = this_ist.student_id
+                                            AND closer_ist.education_grade_id = this_ist.education_grade_id
+                                            AND closer_ist.academic_period_id = this_ist.academic_period_id
+                                            AND closer_ist.institution_id = this_ist.institution_id
+                                            AND closer_ist.id <> this_ist.id
+                                            AND closer_ist.start_date > this_ist.start_date
+                                            AND closer_ist.start_date <= this_term.start_date
+                                    )
+                                    AND EXISTS (
+                                        SELECT 1
+                                        FROM institution_students AS later_ist
+                                        INNER JOIN education_grades AS later_grade
+                                            ON later_grade.id = later_ist.education_grade_id
+                                            AND later_grade.code = this_grade.code
+                                        WHERE later_ist.student_id = this_ist.student_id
+                                            AND later_ist.id <> this_ist.id
+                                            AND later_ist.start_date > this_ist.start_date
+                                    )
+                            )
+                    )
                 GROUP BY
                     inner_isg.student_id,
                     grade_mapping.main_education_grade_gpa_id
