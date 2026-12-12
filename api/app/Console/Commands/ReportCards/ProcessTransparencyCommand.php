@@ -53,10 +53,11 @@ class ProcessTransparencyCommand extends Command
 
                 // getOpacity() available since PhpSpreadsheet 3.4.0
                 // Returns 0–100000 where 100000 = fully opaque, 0 = fully transparent
-                $opacity = method_exists($drawing, 'getOpacity') ? $drawing->getOpacity() : 100000;
+                // POCOR-9971: null = no transparency set in Excel, i.e. fully opaque (not 0%)
+                $opacity = method_exists($drawing, 'getOpacity') ? $drawing->getOpacity() : null;
                 //$this->info("Opacity value: {$opacity}/100000");
 
-                if ($opacity >= 100000) {
+                if ($opacity === null || $opacity >= 100000) {
                     //$this->info("Opacity is 100% (fully opaque). No transparency adjustment needed.");
                     continue;
                 }
