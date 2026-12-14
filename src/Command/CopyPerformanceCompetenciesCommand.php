@@ -78,6 +78,9 @@ class CopyPerformanceCompetenciesCommand extends CopyCommandBase
             $clone->academic_period_id = $this->toId;
             $clone->created_user_id = $this->userId;
             $clone->created = date('Y-m-d H:i:s');
+            // POCOR-9970: a copy is a new record - do not carry over the source's modified audit fields
+            $clone->modified_user_id = null;
+            $clone->modified = null;
 
             $this->saveOrThrow($table, $clone, 'Template');
             $map[$tpl->id] = $clone->id ?? null;
@@ -98,6 +101,9 @@ class CopyPerformanceCompetenciesCommand extends CopyCommandBase
             $clone->competency_template_id = $templateMap[$item->competency_template_id] ?? null;
             $clone->created_user_id = $this->userId;
             $clone->created = date('Y-m-d H:i:s');
+            // POCOR-9970: a copy is a new record - do not carry over the source's modified audit fields
+            $clone->modified_user_id = null;
+            $clone->modified = null;
 
             $this->saveOrThrow($table, $clone, 'Item');
             $map[$item->id] = $clone->id ?? null;
@@ -129,6 +135,9 @@ class CopyPerformanceCompetenciesCommand extends CopyCommandBase
             $clone->competency_template_id = $newTemplateId;
             $clone->created_user_id = $this->userId;
             $clone->created = date('Y-m-d H:i:s');
+            // POCOR-9970: a copy is a new record - do not carry over the source's modified audit fields
+            $clone->modified_user_id = null;
+            $clone->modified = null;
 
             $this->saveOrThrow($table, $clone, 'Criteria');
             $map[$c->id] = $clone->id ?? null;
@@ -145,7 +154,16 @@ class CopyPerformanceCompetenciesCommand extends CopyCommandBase
         $existing = 0;
 
         foreach ($table->find()->where(['academic_period_id' => $this->fromId]) as $p) {
-            $exists = $table->find()->where(['code' => $p->code, 'academic_period_id' => $this->toId])->first();
+            // POCOR-9970: periods belong to a template - scope the duplicate check to the copied
+            // template, otherwise templates sharing a period code were linked to another template's period.
+            $newTemplateId = $templateMap[$p->competency_template_id] ?? null;
+            $exists = $newTemplateId
+                ? $table->find()->where([
+                    'code' => $p->code,
+                    'academic_period_id' => $this->toId,
+                    'competency_template_id' => $newTemplateId,
+                ])->first()
+                : null;
 
             if ($exists) {
                 $map[$p->id] = $exists->id;
