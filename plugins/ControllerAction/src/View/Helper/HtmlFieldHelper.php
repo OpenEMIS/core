@@ -531,39 +531,18 @@ class HtmlFieldHelper extends Helper
             }
 
             if (isset($attr['ajaxLoad']) && $attr['ajaxLoad']) {
-                $imageUrl = '';
-                if (isset($attr['imageUrl']) && $attr['imageUrl']) {
-                    $imageUrl = $this->Url->build($attr['imageUrl'], []);
-                    //$imageUrl = $this->Url->build($attr['imageUrl'], true);
-                    $imageUrl = str_replace('http','https',$imageUrl); //POCOR-7041 change http request to https..
-
-                }
+                // POCOR-9963: the per-row AJAX image request (app.js jsList.loadImage) is no longer emitted.
+                // Photos/logos come inline from the list query (POCOR-9488); the /image endpoint never returned
+                // an image on CakePHP 5. 'imageUrl' is therefore not used here. Do not re-add data-load-image /
+                // data-image-url without first fixing ImageBehavior::image() (see POCOR-9963 follow-up).
                 $imageDefault = (isset($attr['imageDefault']) && $attr['imageDefault'])? '<i class='.$attr['imageDefault'].'></i>': '';
-                    // $value= '<div class="table-thumb"
-					// data-load-image=true
-					// data-image-width='.$maxImageWidth.'
-					// data-image-url='.$imageUrl.'
-					// >
-					// <div class="profile-image-thumbnail">
-					// '.$imageDefault.'
-					// </div>
-					// </div>';
                 if (is_resource($src)) { // POCOR-9488
                     $src = base64_encode(stream_get_contents($src));
                 }
                 $src = is_string($src) ? $src : ""; // POCOR-9488
-                // POCOR-9963: photos are rendered inline from the list query (POCOR-9488). The per-row AJAX
-                // image request never returns an image on CakePHP 5 (empty reply or error), so it is disabled.
-                $loadImage = 'false';
-                $value = (base64_decode($src, true)) ? '<div class="table-thumb"
-                    data-load-image=' . $loadImage . '
-                    data-image-width=' . $maxImageWidth . '
-                    data-image-url=' . $imageUrl . '>
+                $value = (base64_decode($src, true)) ? '<div class="table-thumb">
                     <img src="data:image/jpeg;base64,' . $src . '" style="max-width:' . $maxImageWidth . 'px;" />
-                    </div>' : '<div class="table-thumb"
-                    data-load-image=' . $loadImage . '
-                    data-image-width=' . $maxImageWidth . '
-                    data-image-url=' . $imageUrl . '>
+                    </div>' : '<div class="table-thumb">
                     <div class="profile-image-thumbnail">
                     '.$imageDefault.'
                     </div>
