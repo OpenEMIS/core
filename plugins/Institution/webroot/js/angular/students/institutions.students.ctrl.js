@@ -954,6 +954,9 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
         userCtrl.selectedUserData.userType = 'Student';
         userCtrl.selectedUserData.user_type_id = 1;
         directorySvc.goToInternalSearch(userCtrl);
+        //POCOR-9958: also sets isIdentityUserExist, keeping Next disabled until the existing row is
+        //picked - what the removed checkUserAlreadyExistByIdentity() call in validateDetails did
+        directorySvc.showIdentityExistsWarning(userCtrl, {setIdentityUserExist: true});
     };
 
     function goToExternalSearch () {
@@ -1265,9 +1268,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
         directorySvc.snapshotUserData(userCtrl);
         userCtrl.step = 'internal_search';
         userCtrl.internalGridOptions = null;
-        userCtrl.goToInternalSearch();
-
-        await checkUserAlreadyExistByIdentity(); // POCOR-8231 returned
+        userCtrl.goToInternalSearch(); //POCOR-9958: also shows the identity-exists warning
     }
 
     async function validateAdditionalDetails() {
@@ -1781,6 +1782,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
         userCtrl.isInternalSearchSelected = true;
         userCtrl.isExternalSearchSelected = false;
         userCtrl.getStudentData();
+        directorySvc.clearIdentityExistsWarning(userCtrl); //POCOR-9958
 
         if (userCtrl.isIdentityUserExist) {
             userCtrl.messageClass = '';

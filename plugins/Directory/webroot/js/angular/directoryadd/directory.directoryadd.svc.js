@@ -58,6 +58,8 @@ function DirectoryaddSvc($http, $q, $filter, KdOrmSvc, AggridLocaleSvc, AlertSvc
         checkUserAlreadyExistByIdentity: checkUserAlreadyExistByIdentity,
         checkUserAlreadyExistByIdentityWithoutWarning:checkUserAlreadyExistByIdentityWithoutWarning,
         checkUserExistByIdentity: checkUserExistByIdentity,
+        showIdentityExistsWarning: showIdentityExistsWarning, //POCOR-9958
+        clearIdentityExistsWarning: clearIdentityExistsWarning, //POCOR-9958
         // checkUserDetailValidationBlocksHasError,
         // end user details function
 
@@ -1099,6 +1101,88 @@ function DirectoryaddSvc($http, $q, $filter, KdOrmSvc, AggridLocaleSvc, AlertSvc
         }
         return result.data.user_exist === 1;
     }
+    //POCOR-9958: Internal Search warning for an identity that already exists in OpenEMIS
+    //(user_identities). checkUserAlreadyExistByIdentity deliberately returns an empty message for
+    //that case (POCOR-8989 - the same endpoint also runs on Confirmation, where it is expected), so
+    //the text lives here and is only ever set while the wizard is on Internal Search.
+    //Not shown on External Search: those rows come from the external source's API, not from an
+    //existing OpenEMIS profile.
+    //isIdentityUserExist (which disables Next on Internal Search via isNextButtonShouldDisable)
+    //is only touched when a wizard asks for it, so each page keeps its existing Next behaviour.
+    //a function, not a const: this service returns its API object near the top, so a const
+    //declared down here would still be in its TDZ when these helpers run.
+    function identityExistsWarning() {
+        return 'A record with this identity type and number already exists. The existing profile has been loaded. Please confirm that this is the intended person before proceeding.';
+    }
+
+    function clearIdentityExistsWarning(scope) {
+        if (scope.message === identityExistsWarning()) {
+            scope.message = '';
+            scope.messageClass = '';
+        }
+    }
+
+    //drop the banner as soon as the wizard leaves Internal Search (External Search, Confirmation,
+    //Summary, Back to details...), so it never lingers on another step.
+    //Registered once per wizard scope.
+    function watchIdentityExistsWarning(scope) {
+        if (!scope.identityExistsWarningWatch && typeof scope.$watch === 'function') {
+            scope.identityExistsWarningWatch = scope.$watch('step', function (step) {
+                if (step !== 'internal_search') {
+                    clearIdentityExistsWarning(scope);
+                }
+            });
+        }
+    }
+
+    //options.knownExists          - the caller already has the answer (Directory: validateUserDetails
+    //                                 runs checkUserAlreadyExistByIdentity just before), skip the request.
+    //options.setIdentityUserExist  - also set scope.isIdentityUserExist so Next stays disabled on
+    //                                 Internal Search until a row is picked. Student relied on its own
+    //                                 check for this before POCOR-9958; Staff never did, Directory sets
+    //                                 it itself in validateUserDetails.
+    function showIdentityExistsWarning(scope, options) {
+        options = options || {};
+        watchIdentityExistsWarning(scope);
+        clearIdentityExistsWarning(scope);
+
+        const userData = scope.selectedUserData || {};
+        const identityNumber = (userData.identity_number || '').toString().trim();
+        if (!userData.identity_type_id || !identityNumber) {
+            if (options.setIdentityUserExist) {
+                scope.isIdentityUserExist = false;
+            }
+            return $q.resolve(false);
+        }
+
+        const lookup = typeof options.knownExists === 'boolean'
+            ? $q.resolve(options.knownExists)
+            : checkUserExistByIdentity({
+                'identity_type_id': userData.identity_type_id,
+                'identity_number': userData.identity_number,
+                'nationality_id': userData.nationality_id,
+            }).then(function (result) {
+                return !!(result && result.data && Number(result.data.user_exist) === 1);
+            });
+
+        return lookup.then(function (exists) {
+            //the operator may have gone Back or picked a row while the request was in flight
+            if (scope.step !== 'internal_search' || scope.isInternalSearchSelected) {
+                return exists;
+            }
+            if (options.setIdentityUserExist) {
+                scope.isIdentityUserExist = exists;
+            }
+            if (exists) {
+                scope.messageClass = 'alert-warning';
+                scope.message = identityExistsWarning();
+            }
+            return exists;
+        }, function () {
+            return false;
+        });
+    }
+
     async function checkUserAlreadyExistByIdentityWithoutWarning(scope) {
         const userData = scope.selectedUserData;
         // console.log(scope);

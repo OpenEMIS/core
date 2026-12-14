@@ -698,6 +698,7 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
         userCtrl.selectedUserData.institution_id = userCtrl.institutionId; // POCOR-8532
         // console.log(userCtrl.selectedUserData);
         directorySvc.goToInternalSearch(userCtrl);
+        directorySvc.showIdentityExistsWarning(userCtrl); //POCOR-9958
     };
 
     function goToExternalSearch () {
@@ -1053,6 +1054,7 @@ function InstitutionStaffController($location, $q, $scope, $window, $filter, Uti
         userCtrl.isInternalSearchSelected = true;
         userCtrl.isExternalSearchSelected = false;
         userCtrl.getUserData();
+        directorySvc.clearIdentityExistsWarning(userCtrl); //POCOR-9958
 
         if (userCtrl.isIdentityUserExist) {
             userCtrl.messageClass = '';
