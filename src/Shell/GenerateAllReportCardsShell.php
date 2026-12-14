@@ -17,6 +17,13 @@ class GenerateAllReportCardsShell extends Shell
 {
     private $sleepTime = 5;
 
+    // POCOR-9966: safety cap on claim attempts. Each lost attempt means another worker took a row, so the queue gets
+    // shorter every time and retrying ends; the cap only stops an endless loop should something unexpected happen.
+    private const CLAIM_ATTEMPTS = 100;
+
+    // POCOR-9966: the 'modified' stamp this worker wrote when it took its row (see claimNextRecord / settleUnfinished)
+    private ?string $claimedAt = null;
+
     public function initialize(): void
     {
         parent::initialize();
@@ -37,44 +44,10 @@ class GenerateAllReportCardsShell extends Shell
             $this->SystemProcesses->updateProcess($systemProcessId, null, $this->SystemProcesses::RUNNING, 0);
             $this->markStaleRunningAsError();
 
-            $recordToProcess = $this->ReportCardProcesses->find()
-                ->select([
-                    $this->ReportCardProcesses->aliasField('report_card_id'),
-                    $this->ReportCardProcesses->aliasField('institution_class_id'),
-                    $this->ReportCardProcesses->aliasField('student_id'),
-                    $this->ReportCardProcesses->aliasField('institution_id'),
-                    $this->ReportCardProcesses->aliasField('education_grade_id'),
-                    $this->ReportCardProcesses->aliasField('academic_period_id')
-                ])
-                ->where([
-                    $this->ReportCardProcesses->aliasField('status') => $this->ReportCardProcesses::NEW_PROCESS
-                ])
-                ->order([
-                    $this->ReportCardProcesses->aliasField('created'),
-                    $this->ReportCardProcesses->aliasField('student_id')
-                ])
-                ->enableHydration(false)
-                ->first();
-
-            // echo '<pre>';
-            // print_r($recordToProcess ); die;
+            $recordToProcess = $this->claimNextRecord();
 
             if (!empty($recordToProcess)) {
                 $this->out('Generating report card for Student ' . $recordToProcess['student_id'] . ' (' . FrozenTime::now() . ')');
-                try {
-                    $todayDate = FrozenTime::now();
-                    $todayDate = FrozenTime::parse('now');
-                    $_now = $todayDate->i18nFormat('yyyy-MM-dd HH:mm:ss');
-                    $this->ReportCardProcesses->updateAll(['status' => $this->ReportCardProcesses::RUNNING, 'modified' => $_now], [
-                        'report_card_id' => $recordToProcess['report_card_id'],
-                        'institution_class_id' => $recordToProcess['institution_class_id'],
-                        'student_id' => $recordToProcess['student_id']
-                    ]);
-                } catch (\Exception $e) {
-                    $this->out('Error in update report ' . $recordToProcess['student_id']);
-                    $this->out($e->getMessage());
-                    unset($e); // POCOR-9965: release it so it can't keep the DB connection open past the disconnect
-                }
 
                 $excelParams = new ArrayObject([]);
                 $excelParams['className'] = 'CustomExcel.ReportCards';
@@ -88,6 +61,7 @@ class GenerateAllReportCardsShell extends Shell
                     // Release it: its stack trace can hold DB objects, which would stop the disconnect before spawning from closing the socket.
                     unset($e);
                 }
+                $this->settleUnfinished($recordToProcess);
                 // POCOR-9965: a failed render does not delete its temp logo; remove it here.
                 if (isset($excelParams['temp_logo']) && is_file($excelParams['temp_logo'])) {
                     @unlink($excelParams['temp_logo']);
@@ -109,6 +83,86 @@ class GenerateAllReportCardsShell extends Shell
             }
         } catch (\Exception $exception) {
             $this->out($exception->getMessage());
+        }
+    }
+
+    /**
+     * POCOR-9966: take the oldest waiting student and mark it RUNNING for this worker.
+     * Reading the row and marking it are two statements, so two workers starting together could both read the same
+     * NEW row and both generate that student. The UPDATE therefore changes the row only while it is still NEW (InnoDB
+     * locks the row and checks the status again), and 0 rows changed means another worker took it first: the next
+     * waiting row is tried, until one is claimed or none is left. A database error while marking ends this worker without generating, as it cannot know
+     * whether the row is its own; the Automate job or the next Generate click starts a new worker.
+     *
+     * @return array|null The claimed queue row, or null when nothing is left to claim.
+     */
+    private function claimNextRecord(): ?array
+    {
+        for ($attempt = 1; $attempt <= self::CLAIM_ATTEMPTS; $attempt++) {
+            $record = $this->ReportCardProcesses->find()
+                ->select([
+                    $this->ReportCardProcesses->aliasField('report_card_id'),
+                    $this->ReportCardProcesses->aliasField('institution_class_id'),
+                    $this->ReportCardProcesses->aliasField('student_id'),
+                    $this->ReportCardProcesses->aliasField('institution_id'),
+                    $this->ReportCardProcesses->aliasField('education_grade_id'),
+                    $this->ReportCardProcesses->aliasField('academic_period_id')
+                ])
+                ->where([
+                    $this->ReportCardProcesses->aliasField('status') => $this->ReportCardProcesses::NEW_PROCESS
+                ])
+                ->order([
+                    $this->ReportCardProcesses->aliasField('created'),
+                    $this->ReportCardProcesses->aliasField('student_id')
+                ])
+                ->enableHydration(false)
+                ->first();
+            if (empty($record)) {
+                return null;
+            }
+            try {
+                $_now = FrozenTime::parse('now')->i18nFormat('yyyy-MM-dd HH:mm:ss');
+                $claimed = $this->ReportCardProcesses->updateAll(['status' => $this->ReportCardProcesses::RUNNING, 'modified' => $_now], [
+                    'report_card_id' => $record['report_card_id'],
+                    'institution_class_id' => $record['institution_class_id'],
+                    'student_id' => $record['student_id'],
+                    'status' => $this->ReportCardProcesses::NEW_PROCESS,
+                ]);
+            } catch (\Exception $e) {
+                $this->out('Error in update report ' . $record['student_id']);
+                $this->out($e->getMessage());
+                unset($e); // POCOR-9965: release it so it can't keep the DB connection open past the disconnect
+                return null;
+            }
+            if ($claimed > 0) {
+                $this->claimedAt = $_now;
+                return $record;
+            }
+            $this->out('Student ' . $record['student_id'] . ' was taken by another worker; trying the next one');
+        }
+        return null;
+    }
+
+    /**
+     * POCOR-9966: if the render did not finish this student's report card (an error, or a render that returned
+     * without saving), mark it Error now, or queue it again if Generate was clicked while it ran, instead of leaving
+     * it "In progress" for 40 minutes. A finished row is not touched (ReportCardProcessesTable::settleUnfinished).
+     */
+    private function settleUnfinished(array $record): void
+    {
+        if ($this->claimedAt === null) {
+            return;
+        }
+        try {
+            $result = $this->ReportCardProcesses->settleUnfinished($record, $this->claimedAt);
+            if ($result === \ReportCard\Model\StaleRunningReportCards::RESULT_ERROR) {
+                $this->out('Report card for Student ' . $record['student_id'] . ' was not generated: marked as error');
+            } elseif ($result === \ReportCard\Model\StaleRunningReportCards::RESULT_QUEUED_AGAIN) {
+                $this->out('Report card for Student ' . $record['student_id'] . ' was not generated: queued again (requested again while it ran)');
+            }
+        } catch (\Throwable $e) {
+            $this->out('Could not settle report card for Student ' . $record['student_id'] . ': ' . $e->getMessage());
+            unset($e); // release it so it can't keep the DB connection open past the disconnect
         }
     }
 

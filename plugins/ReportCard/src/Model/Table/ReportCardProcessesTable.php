@@ -483,4 +483,33 @@ class ReportCardProcessesTable extends ControllerActionTable
 
         return $marked;
     }
+
+    /**
+     * POCOR-9966: called by a worker after its render, with the row it took and the 'modified' stamp it wrote when
+     * taking it. If the render did not finish the report card (it failed, or returned without saving), the row is
+     * set to Error now (the student's card too), or back to New when Generate was clicked while it ran, instead of
+     * showing "In progress" until the 40-minute rule. Rows already finished or changed by anyone else are left alone.
+     * The rule itself is in StaleRunningReportCards::settleUnfinished(), where it is unit tested.
+     *
+     * @param array $record The claimed queue row (keys, institution_id, academic_period_id, education_grade_id).
+     * @param string $claimedAt The 'modified' value written when the row was taken (Y-m-d H:i:s).
+     * @return string StaleRunningReportCards::RESULT_ERROR, RESULT_QUEUED_AGAIN or RESULT_NONE.
+     */
+    public function settleUnfinished(array $record, string $claimedAt): string
+    {
+        $result = \ReportCard\Model\StaleRunningReportCards::settleUnfinished(
+            $this,
+            TableRegistry::getTableLocator()->get('Institution.InstitutionStudentsReportCards'),
+            $record,
+            $claimedAt,
+            new DateTime()
+        );
+        if ($result !== \ReportCard\Model\StaleRunningReportCards::RESULT_NONE) {
+            Log::write('debug', 'POCOR-9966: report card ' . $record['report_card_id'] . ' student ' . $record['student_id']
+                . ' was not generated; ' . ($result === \ReportCard\Model\StaleRunningReportCards::RESULT_ERROR
+                    ? 'marked as error' : 'queued again (requested again while it ran)'));
+        }
+
+        return $result;
+    }
 }

@@ -50,6 +50,7 @@ class StaleRunningReportCardsTest extends TestCase
         $this->connection->execute('CREATE TABLE institution_students_report_cards (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             report_card_id INTEGER NOT NULL, student_id INTEGER NOT NULL, institution_id INTEGER NOT NULL,
+            academic_period_id INTEGER NOT NULL DEFAULT 31, education_grade_id INTEGER NOT NULL DEFAULT 260,
             status INTEGER NOT NULL)');
         $this->processes = new Table(['table' => 'report_card_processes', 'connection' => $this->connection]);
         $this->cards = new Table(['table' => 'institution_students_report_cards', 'connection' => $this->connection]);
@@ -198,6 +199,118 @@ class StaleRunningReportCardsTest extends TestCase
 
         $this->assertSame(2, $this->mark(null, 2));
         $this->assertSame(3, $this->mark(null, 1000));
+    }
+
+    // --- settleUnfinished: a worker's render ended without finishing the report card ---
+
+    private const CLAIMED_AT = '2026-12-10 07:20:00';
+
+    /** Adds a claimed row as a worker leaves it after its render, and the student's card. */
+    private function addClaimed(int $studentId, int $processStatus, ?string $modified, int $cardStatus,
+        string $created = '2026-12-04 19:19:18', int $reportCardId = 95): void
+    {
+        $this->connection->insert('report_card_processes', [
+            'report_card_id' => $reportCardId, 'institution_class_id' => 28123, 'student_id' => $studentId,
+            'institution_id' => 33, 'status' => $processStatus, 'modified' => $modified, 'created' => $created,
+        ]);
+        $this->connection->insert('institution_students_report_cards', [
+            'report_card_id' => $reportCardId, 'student_id' => $studentId, 'institution_id' => 33,
+            'status' => $cardStatus,
+        ]);
+    }
+
+    private function settle(int $studentId, int $reportCardId = 95, string $claimedAt = self::CLAIMED_AT): string
+    {
+        $record = [
+            'report_card_id' => $reportCardId, 'institution_class_id' => 28123, 'student_id' => $studentId,
+            'institution_id' => 33, 'academic_period_id' => 31, 'education_grade_id' => 260,
+        ];
+
+        return StaleRunningReportCards::settleUnfinished($this->processes, $this->cards, $record, $claimedAt,
+            new DateTimeImmutable(self::NOW));
+    }
+
+    private function created(int $studentId, int $reportCardId = 95): string
+    {
+        return (string)$this->connection->execute(
+            'SELECT created FROM report_card_processes WHERE student_id = ? AND report_card_id = ?',
+            [$studentId, $reportCardId])->fetchColumn(0);
+    }
+
+    public function testFailedRenderIsMarkedAsErrorAtOnce(): void
+    {
+        $this->addClaimed(1, self::P_RUNNING, self::CLAIMED_AT, self::C_IN_PROGRESS);
+
+        $this->assertSame(StaleRunningReportCards::RESULT_ERROR, $this->settle(1));
+        $this->assertSame([self::P_ERROR, self::NOW, self::C_ERROR], $this->state(1));
+    }
+
+    public function testFailedRenderRequestedAgainIsQueuedAgainInItsPlace(): void
+    {
+        // Generate clicked while it ran: 'created' = claim stamp + 1 second
+        $this->addClaimed(1, self::P_RUNNING, self::CLAIMED_AT, self::C_IN_PROGRESS, '2026-12-10 07:20:01');
+
+        $this->assertSame(StaleRunningReportCards::RESULT_QUEUED_AGAIN, $this->settle(1));
+        $this->assertSame([self::P_NEW, self::NOW, self::C_IN_PROGRESS], $this->state(1));
+        $this->assertSame('2026-12-10 07:20:01', $this->created(1), 'keeps its place in the queue');
+    }
+
+    public function testCreatedOtherThanTheMarkerIsNotTakenAsRunAgain(): void
+    {
+        $this->addClaimed(1, self::P_RUNNING, self::CLAIMED_AT, self::C_IN_PROGRESS, '2026-12-10 07:20:02');
+
+        $this->assertSame(StaleRunningReportCards::RESULT_ERROR, $this->settle(1));
+        $this->assertSame(self::P_ERROR, $this->state(1)[0]);
+    }
+
+    public function testFinishedRowsAreNotTouched(): void
+    {
+        $this->addClaimed(1, self::P_COMPLETED, '2026-12-10 07:21:00', self::C_GENERATED);  // generated
+        $this->addClaimed(2, self::P_NEW, '2026-12-10 07:21:00', self::C_IN_PROGRESS);      // generated, run again
+        $this->addClaimed(3, self::P_ERROR, '2026-12-10 07:25:00', self::C_ERROR);          // 40-minute rule
+
+        foreach ([1, 2, 3] as $student) {
+            $this->assertSame(StaleRunningReportCards::RESULT_NONE, $this->settle($student));
+        }
+        $this->assertSame([self::P_COMPLETED, '2026-12-10 07:21:00', self::C_GENERATED], $this->state(1));
+        $this->assertSame([self::P_NEW, '2026-12-10 07:21:00', self::C_IN_PROGRESS], $this->state(2));
+        $this->assertSame([self::P_ERROR, '2026-12-10 07:25:00', self::C_ERROR], $this->state(3));
+    }
+
+    public function testRowTakenByAnotherWorkerIsNotTouched(): void
+    {
+        // queued again and taken by another worker since: RUNNING with that worker's stamp
+        $this->addClaimed(1, self::P_RUNNING, '2026-12-10 07:22:30', self::C_IN_PROGRESS);
+
+        $this->assertSame(StaleRunningReportCards::RESULT_NONE, $this->settle(1));
+        $this->assertSame([self::P_RUNNING, '2026-12-10 07:22:30', self::C_IN_PROGRESS], $this->state(1));
+    }
+
+    public function testCardGeneratedOrPublishedIsNotSetToError(): void
+    {
+        $this->addClaimed(1, self::P_RUNNING, self::CLAIMED_AT, self::C_PUBLISHED);
+
+        $this->assertSame(StaleRunningReportCards::RESULT_ERROR, $this->settle(1));
+        $this->assertSame([self::P_ERROR, self::C_PUBLISHED], [$this->state(1)[0], $this->state(1)[2]]);
+    }
+
+    public function testOnlyThisStudentAndReportCardAreSettled(): void
+    {
+        $this->addClaimed(1, self::P_RUNNING, self::CLAIMED_AT, self::C_IN_PROGRESS, '2026-12-04 19:19:18', 95);
+        $this->addClaimed(1, self::P_RUNNING, self::CLAIMED_AT, self::C_IN_PROGRESS, '2026-12-04 19:19:18', 94);
+        $this->addClaimed(2, self::P_RUNNING, self::CLAIMED_AT, self::C_IN_PROGRESS, '2026-12-04 19:19:18', 95);
+
+        $this->assertSame(StaleRunningReportCards::RESULT_ERROR, $this->settle(1, 95));
+        $this->assertSame([self::P_RUNNING, self::C_IN_PROGRESS], [$this->state(1, 94)[0], $this->state(1, 94)[2]]);
+        $this->assertSame([self::P_RUNNING, self::C_IN_PROGRESS], [$this->state(2, 95)[0], $this->state(2, 95)[2]]);
+    }
+
+    public function testSettlingTwiceChangesNothingMore(): void
+    {
+        $this->addClaimed(1, self::P_RUNNING, self::CLAIMED_AT, self::C_IN_PROGRESS);
+
+        $this->assertSame(StaleRunningReportCards::RESULT_ERROR, $this->settle(1));
+        $this->assertSame(StaleRunningReportCards::RESULT_NONE, $this->settle(1));
     }
 
     public function testMaxWorkersDefaultsToThree(): void

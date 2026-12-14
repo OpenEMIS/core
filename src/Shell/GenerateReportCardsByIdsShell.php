@@ -95,11 +95,19 @@ class GenerateReportCardsByIdsShell extends Shell
                     $this->out('Generating report card for Student '.$recordToProcess['student_id'].' ('. Time::now() .')');
                     // POCOR-9966: stamp 'modified' when claiming, like GenerateAllReportCards, so the stale-RUNNING check
                     // (ReportCardProcessesTable::markStaleRunningAsError) measures how long this worker has had the row
-                    $this->ReportCardProcesses->updateAll(['status' => $this->ReportCardProcesses::RUNNING, 'modified' => Time::now()->i18nFormat('yyyy-MM-dd HH:mm:ss')], [
+                    // POCOR-9966: claim the row only while it is still NEW; 0 rows changed means another worker took it
+                    // first (see GenerateAllReportCardsShell::claimNextRecord), so look for the next one
+                    $claimedAt = Time::now()->i18nFormat('yyyy-MM-dd HH:mm:ss');
+                    $claimed = $this->ReportCardProcesses->updateAll(['status' => $this->ReportCardProcesses::RUNNING, 'modified' => $claimedAt], [
                         'report_card_id' => $recordToProcess['report_card_id'],
                         'institution_class_id' => $recordToProcess['institution_class_id'],
-                        'student_id' => $recordToProcess['student_id']
+                        'student_id' => $recordToProcess['student_id'],
+                        'status' => $this->ReportCardProcesses::NEW_PROCESS,
                     ]);
+                    if ($claimed === 0) {
+                        $this->out('Student ' . $recordToProcess['student_id'] . ' was taken by another worker; trying the next one');
+                        continue;
+                    }
 
                     $excelParams = new ArrayObject([]);
                     $excelParams['className'] = 'CustomExcel.ReportCards';
@@ -110,6 +118,13 @@ class GenerateReportCardsByIdsShell extends Shell
                     } catch (\Exception $e) {
                         $this->out('Error generating Report Card for Student ' . $recordToProcess['student_id']);
                         $this->out($e->getMessage());
+                    }
+                    // POCOR-9966: not generated (error, or returned without saving): Error now, or queued again if
+                    // Generate was clicked while it ran, instead of "In progress" for 40 minutes
+                    try {
+                        $this->ReportCardProcesses->settleUnfinished($recordToProcess, $claimedAt);
+                    } catch (\Throwable $e) {
+                        $this->out('Could not settle report card for Student ' . $recordToProcess['student_id'] . ': ' . $e->getMessage());
                     }
 
                     $this->out('End generating report card for Student '.$recordToProcess['student_id'].' ('. Time::now() .')');
