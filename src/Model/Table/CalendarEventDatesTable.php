@@ -160,10 +160,11 @@ class CalendarEventDatesTable extends AppTable
             ->enableHydration(false)
             ->toArray();
 
+        $wanted = array_flip($institutionList);
         $list = [];
         foreach ($shifts as $shift) {
             foreach (array_unique([$shift['institution_id'], $shift['location_institution_id']]) as $institutionId) {
-                if (in_array($institutionId, $institutionList)) {
+                if (isset($wanted[$institutionId])) {
                     $list[$institutionId][$shift['academic_period_id']][$shift['shift_option_id']] = true;
                 }
             }

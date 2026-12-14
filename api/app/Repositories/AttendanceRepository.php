@@ -332,9 +332,10 @@ class AttendanceRepository extends Controller
                                         AND calendar_events.institution_shift_id = institution_shifts.shift_option_id 
                                 INNER JOIN calendar_types ON calendar_types.id = calendar_events.calendar_type_id
                                 INNER JOIN institution_shift_periods ON institution_shift_periods.institution_shift_period_id = institution_shifts.id 
-                                WHERE calendar_event_dates.date = '" . $date . "' AND calendar_types.is_attendance_required = 0";
+                                WHERE calendar_event_dates.date = ? AND calendar_types.is_attendance_required = 0
+                                AND institution_shifts.institution_id = ?"; // POCOR-9967: only this institution's closed periods
 
-                            $result = DB::select($sql);
+                            $result = DB::select($sql, [$date, (int)$institutionId]);
                             $closedPeriods = [];
                             foreach ($result as $row) {
                                 // POCOR-9967: DB::select returns objects
