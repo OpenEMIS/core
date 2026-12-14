@@ -16,6 +16,44 @@ use App\Model\Table\ControllerActionTable;
 
 class CalendarsTable extends ControllerActionTable
 {
+    /**
+     * POCOR-9967: SQL condition, true when an "All Institutions" (institution_id = -1) calendar event applies to the
+     * given institution. The event's institution_shift_id holds a shift option (e.g. Primary School Hours), so the
+     * event applies only when the institution runs that shift option in the event's academic period.
+     * Kept as before (applies to every institution) when the event has no shift (legacy events, saved as 0) or when
+     * the institution has no shift at all in that period.
+     *
+     * @param string $eventAlias Alias or table name of calendar_events in the query
+     * @param int $institutionId
+     * @return string
+     */
+    public static function systemEventShiftCondition(string $eventAlias, $institutionId): string
+    {
+        $institutionId = (int)$institutionId;
+        $instShifts = "SELECT 1 FROM institution_shifts ics"
+            . " WHERE ics.academic_period_id = {$eventAlias}.academic_period_id"
+            . " AND (ics.institution_id = {$institutionId} OR ics.location_institution_id = {$institutionId})";
+
+        return "({$eventAlias}.institution_shift_id IS NULL OR {$eventAlias}.institution_shift_id = 0"
+            . " OR EXISTS ({$instShifts} AND ics.shift_option_id = {$eventAlias}.institution_shift_id)"
+            . " OR NOT EXISTS ({$instShifts}))";
+    }
+
+    /**
+     * POCOR-9967: SQL condition for calendar events that apply to an institution: its own events, plus
+     * "All Institutions" events for a shift it runs (see systemEventShiftCondition).
+     *
+     * @param string $eventAlias Alias or table name of calendar_events in the query
+     * @param int $institutionId
+     * @return string
+     */
+    public static function institutionEventsCondition(string $eventAlias, $institutionId): string
+    {
+        $institutionId = (int)$institutionId;
+        return "({$eventAlias}.institution_id = {$institutionId} OR ({$eventAlias}.institution_id = -1 AND "
+            . self::systemEventShiftCondition($eventAlias, $institutionId) . "))";
+    }
+
     public function beforeMarshal(EventInterface $event, ArrayObject $data, ArrayObject $options)
     {
         foreach (['start_date', 'end_date'] as $field) {
@@ -521,9 +559,16 @@ class CalendarsTable extends ControllerActionTable
         ]);
         //->group($this->aliasField('id'))
         if(!empty($institutionId)) {
-            $query->where([
-                'institution_id IN (-1, ' . $institutionId . ')'
-            ]);
+            if ($this->controller->getName() == 'Institutions') {
+                // POCOR-9967: in an institution, "All Institutions" events are listed only if it runs the event's shift
+                $query->where([
+                    self::institutionEventsCondition($this->getAlias(), $institutionId)
+                ]);
+            } else {
+                $query->where([
+                    'institution_id IN (-1, ' . (int)$institutionId . ')'
+                ]);
+            }
         }
     }
 
