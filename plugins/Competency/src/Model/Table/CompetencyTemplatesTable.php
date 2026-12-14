@@ -332,7 +332,8 @@ class CompetencyTemplatesTable extends ControllerActionTable
         // POCOR-9970: the old code decoded `$button['url'][1]` and only overwrote
         // competency_template_id. When the index URL carried an extra pass segment, url[1]
         // was that stale segment (not this row's key), so rows opened another template's
-        // record, or a missing one -> 404. Replace this row's own encoded key instead.
+        // record, or a missing one -> 404. View/Edit read the FIRST pass segment after the
+        // action, so rebuild the pass part as [action, this row's key] and drop stale ones.
         $rowKey = $this->getEncodedKeys($entity);
         $templateKey = $this->paramsEncode([
             'id' => $entity->getOriginal('id'),
@@ -341,14 +342,14 @@ class CompetencyTemplatesTable extends ControllerActionTable
         ]);
 
         foreach ($buttons as $key => $button) {
-            if (empty($button['url']) || !is_array($button['url'])) {
-                continue;
+            if (empty($button['url']) || !is_array($button['url'])
+                || !isset($button['url'][0]) || !in_array($rowKey, $button['url'], true)) {
+                continue; // e.g. cascade-delete buttons carry the key in attr, not the url
             }
-            foreach ($button['url'] as $urlKey => $urlValue) {
-                if (is_int($urlKey) && $urlValue === $rowKey) {
-                    $buttons[$key]['url'][$urlKey] = $templateKey;
-                }
-            }
+            $url = array_filter($button['url'], 'is_string', ARRAY_FILTER_USE_KEY);
+            $url[0] = $button['url'][0]; // action: view / edit / remove
+            $url[1] = $templateKey;
+            $buttons[$key]['url'] = $url;
         }
         return $buttons;
         //POCOR-8074-5 end
