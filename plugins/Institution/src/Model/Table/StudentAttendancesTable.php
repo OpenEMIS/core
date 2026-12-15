@@ -118,8 +118,24 @@ class StudentAttendancesTable extends ControllerActionTable
         );
         // Log::debug('[Attendance] Step 1 - After getAttendanceBasicQuery: ' . (clone $query)->count() . ' students');
 
-        // Handle subject filter if needed
-        if ($subjectId != 0) {
+        // POCOR-9946: Class "All" - the subject option stands for every institution subject of the
+        // grade with that name that the user can access (one per class). Students come from all of
+        // them, and each student's absence/marked record is matched on the subject of their own
+        // class. Without a subject it would list every student of the grade, so list none.
+        $allClasses = InstitutionClassSubjectsTable::isAllClasses($institutionClassId);
+        $configClassId = $this->getAttendanceConfigClassId($institutionClassId, $subjectId);
+        if ($allClasses) {
+            $subjectIds = empty($subjectId) ? [] : $this->getAllClassesSubjectIds($subjectId, $options['user'] ?? null);
+            if (empty($subjectIds)) {
+                $query->where(['1 = 0']);
+                $subjectId = null;
+            } else {
+                $query = $this->getAttendanceQueryWithSubjectId($query, $subjectIds);
+                $subjectId = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents')
+                    ->aliasField('institution_subject_id');
+            }
+        } elseif ($subjectId != 0) {
+            // Handle subject filter if needed
             $query = $this->getAttendanceQueryWithSubjectId($query, $subjectId);
             // Log::debug('[Attendance] Step 2 - After getAttendanceQueryWithSubjectId: ' . (clone $query)->count() . ' students');
         } else {
@@ -152,6 +168,10 @@ class StudentAttendancesTable extends ControllerActionTable
             $query = $this->getAttendanceDailyQueryWithMarkedRecords($query, $day, $attendancePeriodId, $subjectId, $attendanceBy, $archive);
             $query = $this->getAttendanceDailyQueryWithAbsenceReasons($query, $archive);
             $query = $this->getAttendanceDailySelectFields($query, $day, $archive);
+            if ($allClasses && $subjectId) {
+                // POCOR-9946: the subject of the student's own class, saved with their absence
+                $query->select(['institution_subject_id' => $subjectId]);
+            }
             // Log::debug('[Attendance] Step 6 - After all daily query setup complete');
 
             // POCOR-9572: Return flat fields - no nested objects
@@ -177,7 +197,8 @@ class StudentAttendancesTable extends ControllerActionTable
                 $attendancePeriodId,
                 $subjectId,
                 $attendanceBy, // POCOR-9572
-                false // archive = false for current data
+                false, // archive = false for current data
+                $configClassId // POCOR-9946
             );
             // Log::debug('[Attendance] Step 5 - After getWeekDaysAbsenceArray: got data for ' . count($WeekDaysAbsenceArray) . ' student-day combinations');
 
@@ -1136,7 +1157,11 @@ class StudentAttendancesTable extends ControllerActionTable
             $AcademicPeriodsTable = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
             $periodList = $StudentAttendanceMarkTypesTable
                 ->find('PeriodByClass', [
-                    'institution_class_id' => $this->request->getQuery()['institution_class_id'],
+                    // POCOR-9946: Class "All" reads the periods from one of the subject's classes
+                    'institution_class_id' => $this->getAttendanceConfigClassId(
+                        $this->request->getQuery()['institution_class_id'],
+                        $this->request->getQuery()['subject_id'] ?? 0
+                    ),
                     'academic_period_id' => $this->request->getQuery()['academic_period_id'],
                     'day_id' => $day_id,
                     'education_grade_id' => $this->request->getQuery()['education_grade_id'],
@@ -1257,6 +1282,7 @@ class StudentAttendancesTable extends ControllerActionTable
         $options['day_id'] = $sheet['dayId'];
         $options['subject_id'] = $sheet['subjectId']; //POCOR-8874
         $options['attendance_by'] = $sheet['attendance_by']; //POCOR-8874
+        $options['user'] = $this->request->getSession()->read('Auth.User'); // POCOR-9946
 
         // POCOR-9911 start: resolve configured period names (same source as the Attendance page period dropdown)
         // Only needed for the daily export by period; the label must never break the export itself.
@@ -1427,26 +1453,46 @@ class StudentAttendancesTable extends ControllerActionTable
     {
         $p       = $this->normalizeAttendanceParams($options);
 
+        // POCOR-9946: Class "All" - the students come from every class of the subject name, so
+        // mark the day for each of those classes (marker rows are per class), with the subject of
+        // that class.
+        $markers = [['institution_class_id' => $p['institution_class_id'], 'subject_id' => $p['subject_id']]];
+        if (InstitutionClassSubjectsTable::isAllClasses($options['institution_class_id'] ?? null)) {
+            $markers = [];
+            $group = TableRegistry::getTableLocator()->get('Institution.InstitutionClassSubjects')
+                ->getAllClassesSubjectGroup($p['subject_id'], $options['user'] ?? null);
+            foreach ($group as $row) {
+                $markers[] = ['institution_class_id' => $row['institution_class_id'], 'subject_id' => $row['institution_subject_id']];
+            }
+        }
+        $classIds = array_values(array_unique(array_column($markers, 'institution_class_id')));
+
         // POCOR-9955: do not mark/reset attendance of a non-editable Academic Period
         if (!$this->AcademicPeriods->getEditable($p['academic_period_id'])) {
-            return $this->applyReturnFilter($query, $p);
+            return $this->applyReturnFilter($query, $p, $classIds);
         }
 
         $MarkedRecords = TableRegistry::getTableLocator()->get('Attendance.StudentAttendanceMarkedRecords');
-//        Log::debug(print_r(['p' => $p], true));
-        // 1) Reset only rows that actually need it (to avoid wide locks)
-        $searchConds = $this->markedDayConditions($p, /*includeSubject*/ true);
-//        Log::debug(print_r(['searchConds' => $searchConds], true));
-        $this->resetNoScheduledClass($MarkedRecords, $searchConds);
+        foreach ($markers as $marker) {
+            $classParams = array_merge($p, [
+                'institution_class_id' => (int)$marker['institution_class_id'],
+                'subject_id' => (int)$marker['subject_id'],
+            ]);
+//            Log::debug(print_r(['p' => $classParams], true));
+            // 1) Reset only rows that actually need it (to avoid wide locks)
+            $searchConds = $this->markedDayConditions($classParams, /*includeSubject*/ true);
+//            Log::debug(print_r(['searchConds' => $searchConds], true));
+            $this->resetNoScheduledClass($MarkedRecords, $searchConds);
 
-        // 2) Ensure the specific marker row exists (fires AFTER INSERT trigger only once)
-        $keyConds = $this->markedDayConditions($p, /*includeSubject*/ true);
-        if (!$MarkedRecords->find()->where($keyConds)->limit(1)->count()) {
-            $this->insertMarkedDayIfAbsent($p);
+            // 2) Ensure the specific marker row exists (fires AFTER INSERT trigger only once)
+            $keyConds = $this->markedDayConditions($classParams, /*includeSubject*/ true);
+            if (!$MarkedRecords->find()->where($keyConds)->limit(1)->count()) {
+                $this->insertMarkedDayIfAbsent($classParams);
+            }
         }
 
         // 3) Keep finder contract: filter the caller's $query and return it
-        return $this->applyReturnFilter($query, $p);
+        return $this->applyReturnFilter($query, $p, $classIds);
     }
 
     /* =========================
@@ -1617,13 +1663,15 @@ SQL;
     /**
      * Apply the original finder’s list filter to the caller’s query and return it.
      */
-    private function applyReturnFilter(Query $query, array $p): Query
+    private function applyReturnFilter(Query $query, array $p, array $classIds = []): Query
     {
+        // POCOR-9946: Class "All" passes the subject's classes
+        $classIds = !empty($classIds) ? $classIds : [-1];
         return $query->find('list')->where([
-            'institution_id'       => $p['institution_id'],
-            'academic_period_id'   => $p['academic_period_id'],
-            'institution_class_id' => $p['institution_class_id'],
-            'education_grade_id'   => $p['education_grade_id'],
+            'institution_id'          => $p['institution_id'],
+            'academic_period_id'      => $p['academic_period_id'],
+            'institution_class_id IN' => $classIds,
+            'education_grade_id'      => $p['education_grade_id'],
         ]);
     }
 
@@ -1832,7 +1880,6 @@ SQL;
             //POCOR-5900 end
             ->where([
                 $this->aliasField('academic_period_id') => $academicPeriodId,
-                $this->aliasField('institution_class_id') => $institutionClassId,
                 $this->aliasField('education_grade_id') => $educationGradeId,
                 //POCOR-5900 condition
                 $InstitutionStudents->aliasField('institution_id') => $institutionId,
@@ -1841,6 +1888,15 @@ SQL;
                 $InstitutionStudents->aliasField('student_status_id') => 1, //POCOR-7895
                 //                $Statuses->aliasField('code NOT IN') => ['WITHDRAWN'],
             ]);
+
+        // POCOR-9946: Class "All" - students of every class of the grade (narrowed down to the
+        // selected subject's students by getAttendanceQueryWithSubjectId). Each row keeps its own
+        // institution_class_id, which the absence/marked-record joins and the save use.
+        if (InstitutionClassSubjectsTable::isAllClasses($institutionClassId)) {
+            $query->where([$this->aliasField('institution_id') => $institutionId]);
+        } else {
+            $query->where([$this->aliasField('institution_class_id') => $institutionClassId]);
+        }
 
         //POCOR-9953 --start
         // Current academic year only: skip students whose account is inactive (e.g. a
@@ -1871,13 +1927,31 @@ SQL;
     private function getAttendanceQueryWithSubjectId(Query $query, $subjectId)
     {
         $InstitutionSubjectStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents');
+        $joinConditions = [
+            $InstitutionSubjectStudents->aliasField('institution_class_id = ') . $this->aliasField('institution_class_id'),
+            $InstitutionSubjectStudents->aliasField('student_id = ') . $this->aliasField('student_id'),
+        ];
+
+        if (is_array($subjectId)) {
+            // POCOR-9946: Class "All" - several subjects with the same name. A student can be in
+            // two of them in the same class, so join one row per student and class (the lowest
+            // subject id, which is also marked) to list each student once.
+            $subjectStudents = $InstitutionSubjectStudents->find()
+                ->select([
+                    'student_id' => 'student_id',
+                    'institution_class_id' => 'institution_class_id',
+                    'institution_subject_id' => $InstitutionSubjectStudents->find()->func()->min('institution_subject_id'),
+                ])
+                ->where(['institution_subject_id IN' => $subjectId])
+                ->group(['student_id', 'institution_class_id']);
+            $query->innerJoin([$InstitutionSubjectStudents->getAlias() => $subjectStudents], $joinConditions);
+            return $query;
+        }
+
         $query
             ->innerJoin(
                 [$InstitutionSubjectStudents->getAlias() => $InstitutionSubjectStudents->getTable()],
-                [
-                    $InstitutionSubjectStudents->aliasField('institution_class_id = ') . $this->aliasField('institution_class_id'),
-                    $InstitutionSubjectStudents->aliasField('student_id = ') . $this->aliasField('student_id'),
-                ]
+                $joinConditions
             )
             ->where([
                 $InstitutionSubjectStudents->aliasField('institution_subject_id') => $subjectId,
@@ -2505,15 +2579,19 @@ SQL;
         $attendancePeriodId,
         $subjectId,
         $attendanceBy = 'period', // POCOR-9572
-        $archive = false
+        $archive = false,
+        $configClassId = null // POCOR-9946
     ) {
         $dayList = $this->getWeekDaysList(
             $academicPeriodId,
             $weekId,
             $institutionId
         );
+        // POCOR-9946: Class "All" spans several classes, so the marked state is read per
+        // student (from the marked record of the student's own class) instead of once per class.
+        $allClasses = InstitutionClassSubjectsTable::isAllClasses($institutionClassId);
         $periodList = $this->getPeriodList(
-            $institutionClassId,
+            $configClassId ?? $this->getAttendanceConfigClassId($institutionClassId, $subjectId),
             $academicPeriodId,
             $day,
             $educationGradeId,
@@ -2526,7 +2604,7 @@ SQL;
             $date = $day['date'];
             foreach ($periodList as $period) {
                 $periodId = $period['id'];
-                $not_marked = $this->getNotMarkedDay(
+                $not_marked = $allClasses ? null : $this->getNotMarkedDay(
                     $institutionId,
                     $academicPeriodId,
                     $institutionClassId,
@@ -2548,7 +2626,9 @@ SQL;
                     'valueField' => function ($result) use ($not_marked, $periodId) {
                         $day = $result;
                         //                            $this->log($day, 'debug');
-                        if ($not_marked) {
+                        // POCOR-9946: Class "All" - this student's own class marker
+                        $rowNotMarked = ($not_marked === null) ? empty($result->marked_date) : $not_marked;
+                        if ($rowNotMarked) {
                             if (isset($result->no_scheduled_class) && $result->no_scheduled_class == 1) {
                                 return [$periodId => "NoScheduledClicked"];
                             } else {
@@ -2622,6 +2702,32 @@ SQL;
      * @param $weekEndDay
      * @return array
      */
+    /**
+     * POCOR-9946: the institution subjects behind a Class "All" subject option (same name, one
+     * per class, only those the user can access).
+     */
+    private function getAllClassesSubjectIds($subjectId, $user): array
+    {
+        $group = TableRegistry::getTableLocator()->get('Institution.InstitutionClassSubjects')
+            ->getAllClassesSubjectGroup($subjectId, $user);
+        return array_values(array_unique(array_column($group, 'institution_subject_id')));
+    }
+
+    /**
+     * POCOR-9946: class to read the attendance set-up (periods per day) from. For Class "All"
+     * that is one of the subject's classes - the set-up is per grade, so any of them gives the
+     * same periods.
+     */
+    private function getAttendanceConfigClassId($institutionClassId, $subjectId)
+    {
+        if (!InstitutionClassSubjectsTable::isAllClasses($institutionClassId)) {
+            return $institutionClassId;
+        }
+        $classIds = TableRegistry::getTableLocator()->get('Institution.InstitutionClassSubjects')
+            ->getClassIdsBySubject($subjectId);
+        return !empty($classIds) ? $classIds[0] : 0;
+    }
+
     private function getPeriodList($institutionClassId, $academicPeriodId, $day, $educationGradeId, $weekStartDay, $weekEndDay)
     {
         $StudentAttendanceMarkTypesTable = TableRegistry::getTableLocator()->get('Attendance.StudentAttendanceMarkTypes');

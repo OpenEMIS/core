@@ -645,7 +645,9 @@ function InstitutionStudentAttendancesSvc(
             comment: data.comment,
             period: isSubjectBased ? 0 : Number(context.period),
             date: context.date,
-            subject_id: isSubjectBased ? Number(context.subject_id) : 0,
+            // POCOR-9946: with Class "All" each student is saved with the subject of their own class
+            subject_id: !isSubjectBased ? 0
+                : (context.all_classes && data.institution_subject_id ? Number(data.institution_subject_id) : Number(context.subject_id)),
             education_grade_id: Number(context.education_grade_id),
         };
 
@@ -856,7 +858,7 @@ function InstitutionStudentAttendancesSvc(
     }
 
     // column definitions
-    function getAllDayColumnDefs(dayList, attendancePeriodList) {
+    function getAllDayColumnDefs(dayList, attendancePeriodList, showClass) {
         // console.log("dayList");
         // console.log(dayList);
         // console.log("attendancePeriodList");
@@ -895,6 +897,17 @@ function InstitutionStudentAttendancesSvc(
             menuTabs: menuTabs,
             filter: "text",
         });
+        // POCOR-9946: Class "All" lists students of several classes
+        if (showClass) {
+            columnDefs.push({
+                headerName: "Class",
+                field: "class_name",
+                filterParams: filterParams,
+                pinned: direction,
+                menuTabs: menuTabs,
+                filter: "text",
+            });
+        }
 
         angular.forEach(dayList, function (dayObj, dayKey) {
             // console.log("dayObj");
@@ -941,7 +954,7 @@ function InstitutionStudentAttendancesSvc(
         return columnDefs;
     }
 
-    function getSingleDayColumnDefs(period, noScheduledClicked) {
+    function getSingleDayColumnDefs(period, noScheduledClicked, showClass) {
         var columnDefs = [];
         var menuTabs = ["filterMenuTab"];
         var filterParams = {
@@ -976,6 +989,17 @@ function InstitutionStudentAttendancesSvc(
             menuTabs: menuTabs,
             filter: "text",
         });
+        // POCOR-9946: Class "All" lists students of several classes
+        if (showClass) {
+            columnDefs.push({
+                headerName: "Class",
+                field: "class_name",
+                filterParams: filterParams,
+                pinned: direction,
+                menuTabs: menuTabs,
+                filter: "text",
+            });
+        }
         columnDefs.push({
             headerName: "Gender",
             field: "gender",
@@ -997,6 +1021,11 @@ function InstitutionStudentAttendancesSvc(
                     var context = params.context;
                     var absenceTypeList = context.absenceTypes;
                     var isMarked = context.isMarked;
+                    // POCOR-9946: Class "All" - a student counts as marked only when
+                    // their own class is marked for the day
+                    if (context.all_classes) {
+                        isMarked = isMarked && !!params.data.marked_date;
+                    }
                     var isSchoolClosed = params.context.schoolClosed;
                     var mode = params.context.mode;
                     var data = params.data;
