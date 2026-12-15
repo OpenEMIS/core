@@ -2508,23 +2508,6 @@ class InstitutionsController extends AppController
             $viewUrl[0] = 'view';
             //$viewUrl[1] = $this->ControllerAction->paramsEncode(['id' => $classId['id'], 'institution_id' => $institutionId]);//POCOR-8323
             $viewUrl[1] = $this->ControllerAction->paramsEncode(['id' => $classId['id'], 'institution_id' => $institutionId, 'institution_class_id' => $classId['id']]);//POCOR-8323
-            //POCOR-8107
-            $configItems = self::getDynamicTableInstance('Configuration.ConfigItems');
-            $configItemsData = $configItems->find()->where(['type' => 'Fields for Institutions Classes Details Page'])->toArray();
-            foreach ($configItemsData as $configItemsData1) {
-                if (($configItemsData1['code'] == 'class_ins_unit') && ($configItemsData1['value'] == 0)) {
-                    $unitEnable = 0;
-                } elseif (($configItemsData1['code'] == 'class_ins_unit') && ($configItemsData1['value'] == 1)) {
-                    $unitEnable = 1;
-                }
-                if (($configItemsData1['code'] == 'class_ins_course') && ($configItemsData1['value'] == 0)) {
-                    $courseEnable = 0;
-                } elseif (($configItemsData1['code'] == 'class_ins_course') && ($configItemsData1['value'] == 1)) {
-                    $courseEnable = 1;
-                }
-            }
-            $viewUrl['unit_field'] = $unitEnable;
-            $viewUrl['course_field'] = $courseEnable;
             //POCOR-8323 Starts
             $requestQuery = $this->request->getQuery();
             if(isset($requestQuery)){

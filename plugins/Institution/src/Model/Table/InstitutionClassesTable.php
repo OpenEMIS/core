@@ -42,9 +42,6 @@ class InstitutionClassesTable extends ControllerActionTable
         $this->belongsTo('InstitutionShifts', ['className' => 'Institution.InstitutionShifts', 'foreignKey' => 'institution_shift_id']);
         $this->belongsTo('Institutions', ['className' => 'Institution.Institutions', 'foreignKey' => 'institution_id']);
 
-        $this->belongsTo('InstitutionUnits', ['className' => 'Institution.Unit', 'foreignKey' => 'institution_unit_id']);
-        $this->belongsTo('InstitutionCourses', ['className' => 'Institution.Course', 'foreignKey' => 'institution_course_id']);
-
         $this->hasMany('ClassGrades', ['className' => 'Institution.InstitutionClassGrades']);
         $this->hasMany('ClassStudents', ['className' => 'Institution.InstitutionClassStudents', 'saveStrategy' => 'replace', 'cascadeCallbacks' => true]);
         $this->hasMany('SubjectStudents', ['className' => 'Institution.InstitutionSubjectStudents', 'saveStrategy' => 'replace']);
@@ -302,18 +299,6 @@ class InstitutionClassesTable extends ControllerActionTable
                             ? (string)$secondarystaff->name
                             : (string)$secondarystaff->field_name;
             return  __((string)$secondarystaffName);
-        } else if ($field == 'institution_unit_id') {
-            $unitname = $LabelTable->find()->where(['module_name' => 'Institutions -> Classes', 'field' => 'unit'])->first();
-            if ($unitname != null) {
-                $unit =  $unitname->name; //add this name from Adminsitration > System Setup > Labels
-            }
-            return  __((string)$unit);
-        } else if ($field == 'institution_course_id') {
-            $CourseName = $LabelTable->find()->where(['module_name' => 'Institutions -> Classes', 'field' => 'course'])->first();
-            if ($CourseName != null) {
-                $Courses =  $CourseName->name; //add this name from Adminsitration > System Setup > Labels
-            }
-            return  __((string)$Courses);
         } else if ($field == 'staff_id') {
             $teacher = $LabelTable->find()->where(['module_name' => 'Institutions -> Classes', 'field' => 'staff_id'])->first();
             $teacherName = !empty($teacher->name)
@@ -358,6 +343,12 @@ class InstitutionClassesTable extends ControllerActionTable
 
     public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
+        // POCOR-9861: institution_unit_id/institution_course_id columns are kept (historical
+        // data retained per client instruction) but must stay hidden everywhere -- omitting
+        // the field() call entirely is NOT enough, since ControllerActionBehavior auto-adds a
+        // visible field for every DB column unless explicitly hidden here.
+        $this->field('institution_unit_id', ['visible' => false]);
+        $this->field('institution_course_id', ['visible' => false]);
 
         // POCOR-8391 remove annoing log
         //        Log::write('debug', 'Here it us beforeFilter beforeAction Start');
@@ -418,11 +409,9 @@ class InstitutionClassesTable extends ControllerActionTable
             $id = $this->paramsDecode($this->request->getParam('pass')[1]);
             if ($this->exists($id)) {
                 $selectedAcademicPeriodId = $this->get($id)->academic_period_id;
-                $selectedInstitutionUnitId = $this->get($id)->institution_unit_id;
                 // $selectedAcademicPeriodId = $this->get($id)->academic_period_id;
             }
         }
-        $extra['selectedInstitutionUnitId'] = $selectedInstitutionUnitId;
         $extra['selectedAcademicPeriodId'] = $selectedAcademicPeriodId;
         //POCOR-5852 starts
         if (empty($this->request->getQuery('academic_period_id'))) {
@@ -451,9 +440,6 @@ class InstitutionClassesTable extends ControllerActionTable
 
         $this->field('academic_period_id', ['type' => 'select', 'visible' => ['view' => true, 'edit' => true]]);
         $this->field('institution_shift_id', ['type' => 'select', 'visible' => ['view' => true, 'edit' => true]]);
-
-        $this->field('institution_unit_id', ['type' => 'select', 'visible' => ['index' => false, 'add' => false, 'view' => false, 'edit' => false]]); //POCOR-8671
-        $this->field('institution_course_id', ['type' => 'select', 'visible' => ['index' => false, 'add' => false, 'view' => false, 'edit' => false]]); //POCOR-8671
 
         $this->field('total_students', ['type' => 'integer', 'visible' => ['index' => true]]);
         $this->field('subjects', ['override' => true, 'type' => 'integer', 'visible' => ['index' => true]]);
@@ -497,8 +483,6 @@ class InstitutionClassesTable extends ControllerActionTable
 
         $this->setFieldOrder([
             'name',
-            'institution_unit_id',
-            'institution_course_id',
             'staff_id',
             'classes_secondary_staff',
             'multigrade',
@@ -551,8 +535,6 @@ class InstitutionClassesTable extends ControllerActionTable
                     $staffOptions = $this->getStaffOptions($institutionId, $action, $selectedAcademicPeriodId);
                     $this->fields['staff_id']['options'] = $staffOptions;
                     $this->fields['staff_id']['select'] = false;
-
-                    $this->fields['institution_unit_id']['options'] = [];
                 }
 
                 /** POCOR-6721 ends */
@@ -904,12 +886,6 @@ class InstitutionClassesTable extends ControllerActionTable
             if (($configItemsData1['code'] == 'class_name') && ($configItemsData1['value'] == 0)) {
                 $this->fields['name']['visible'] = false;
             }
-            if (($configItemsData1['code'] == 'class_unit') && ($configItemsData1['value'] == 0)) {
-                $this->fields['institution_unit_id']['visible'] = false;
-            }
-            if (($configItemsData1['code'] == 'class_course') && ($configItemsData1['value'] == 0)) {
-                $this->fields['institution_course_id']['visible'] = false;
-            }
             if (($configItemsData1['code'] == 'class_homeroom_teacher') && ($configItemsData1['value'] == 0)) {
                 $this->fields['staff_id']['visible'] = false;
             }
@@ -936,7 +912,6 @@ class InstitutionClassesTable extends ControllerActionTable
             }
         }
 
-        //$this->setFieldOrder('name','institution_unit_id','institution_course_id','');
     }
 
     public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
@@ -951,8 +926,6 @@ class InstitutionClassesTable extends ControllerActionTable
                 'id',
                 'name',
                 'class_number',
-                'institution_unit_id',
-                'institution_course_id',
                 'capacity',
                 'staff_id',
                 'total_male_students',
@@ -1137,24 +1110,11 @@ class InstitutionClassesTable extends ControllerActionTable
 
         $this->field('total_students', ['visible' => true]);
 
-        $configItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
-        $configItemsData = $configItems->find()->where(['type' => 'Fields for Institutions Classes Details Page', 'visible' => 1])->toArray(); //POCOR-8671
-        foreach ($configItemsData as $configItemsData1) {
-            if (($configItemsData1['code'] == 'class_ins_unit') && ($configItemsData1['value'] == 0)) {
-                $this->fields['institution_unit_id']['visible'] = false;
-            }
-            if (($configItemsData1['code'] == 'class_ins_course') && ($configItemsData1['value'] == 0)) {
-                $this->fields['institution_course_id']['visible'] = false;
-            }
-        }
-
         $this->setFieldOrder([
             'academic_period_id',
             'name',
             'institution_shift_id',
             'education_grades',
-            'institution_unit_id',
-            'institution_course_id',
             'capacity',
             'total_male_students',
             'total_female_students',
@@ -1262,8 +1222,6 @@ class InstitutionClassesTable extends ControllerActionTable
             $query->contain([
                 'AcademicPeriods',
                 'InstitutionShifts.ShiftOptions',
-                'InstitutionUnits',
-                'InstitutionCourses',
                 'EducationGrades',
                 'Staff',
                 'ClassesSecondaryStaff.SecondaryStaff',
@@ -1282,8 +1240,6 @@ class InstitutionClassesTable extends ControllerActionTable
             $query->contain([
                 'AcademicPeriods',
                 'InstitutionShifts.ShiftOptions',
-                'InstitutionUnits',
-                'InstitutionCourses',
                 'EducationGrades',
                 'Staff',
                 'ClassesSecondaryStaff.SecondaryStaff',
@@ -1462,13 +1418,10 @@ class InstitutionClassesTable extends ControllerActionTable
 
     public function editBeforeAction(EventInterface $event, ArrayObject $extra)
     {
-        $this->field('institution_unit_id', ['visible' => true]);
         $this->setFieldOrder([
             'academic_period_id',
             'name',
-            'institution_shift_id',
-            'institution_unit_id',
-            'institution_course_id'
+            'institution_shift_id'
         ]);
     }
 
@@ -1524,28 +1477,6 @@ class InstitutionClassesTable extends ControllerActionTable
         ];
         $tabElements = $this->controller->TabPermission->checkTabPermission($tabElements);
         $this->controller->set('tabElements', $tabElements);
-        //POCOR-7803 :: start
-        $configItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
-        $configItemsData = $configItems->find()->where(['type' => 'Fields for Institutions Classes Details Page', 'visible' => 1])->toArray(); //POCOR-8671
-        foreach ($configItemsData as $configItemsData1) {
-            if (($configItemsData1['code'] == 'class_ins_unit') && ($configItemsData1['value'] == 0)) {
-                $unitEnable = 0;
-            } elseif (($configItemsData1['code'] == 'class_ins_unit') && ($configItemsData1['value'] == 1)) {
-                $unitEnable = 1;
-            }
-            if (($configItemsData1['code'] == 'class_ins_course') && ($configItemsData1['value'] == 0)) {
-                $courseEnable = 0;
-            } elseif (($configItemsData1['code'] == 'class_ins_course') && ($configItemsData1['value'] == 1)) {
-                $courseEnable = 1;
-            }
-        }
-        if ($unitEnable == 0) {
-            $this->field('institution_unit_id', ['visible' => false]);
-        }
-        if ($courseEnable == 0) {
-            $this->field('institution_course_id', ['visible' => false]);
-        }
-        //POCOR-7803 :: start
 
         $this->field('multigrade', ['visible' => false]);
     }
@@ -1562,26 +1493,8 @@ class InstitutionClassesTable extends ControllerActionTable
         }
 
 
-        $unitOptions1 = $this->InstitutionUnits->getUnitOptions($institutionId, $selectedAcademicPeriodId);
-        $courseOptions1 = $this->InstitutionCourses->getCourseOptions($institutionId, $selectedAcademicPeriodId);
-
-
-
-        // $InsUnit = TableRegistry::getTableLocator()->get('institution_units');
-        // $InsCourse =  TableRegistry::getTableLocator()->get('institution_courses');
-
-
-        // $unitOptions[0] = "-------select----------";
-        // $courseOptions[0] = "-----------select--------";
-        //$unitOptions = $InsUnit->find('list',['keyField' => 'id', 'valueField' => 'name']);
-        //$courseOptions = $InsCourse->find('list',['keyField' => 'id', 'valueField' => 'name']);
-        //echo "<pre>";print_r($unitOptions1->toArray());die;
-        //$courseOptions =[];
         $this->fields['institution_shift_id']['options'] = $shiftOptions;
         $this->fields['institution_shift_id']['onChangeReload'] = true;
-
-        $this->fields['institution_unit_id']['options'] = $unitOptions1;
-        $this->fields['institution_course_id']['options'] = $courseOptions1;
 
         if (empty($shiftOptions)) {
             $this->Alert->warning($this->aliasField('noShift'));
@@ -1609,19 +1522,6 @@ class InstitutionClassesTable extends ControllerActionTable
         } else {
             return $entity->institution_shift->shift_option->name;
         }
-    }
-
-    public function getUnitId()
-    {
-        $InsUnit = TableRegistry::getTableLocator()->get('Institution.Unit');
-        $unitOptions = $InsUnit->find('list', ['keyField' => 'id', 'valueField' => 'name'])->toArray();
-        return $unitOptions;
-    }
-    public function getCourseId()
-    {
-        $InsCourse =  TableRegistry::getTableLocator()->get('Institution.Course');
-        $courseOptions = $InsCourse->find('list', ['keyField' => 'id', 'valueField' => 'name'])->toArray();
-        return $courseOptions;
     }
 
     public function onGetStaffId(EventInterface $event, Entity $entity)
