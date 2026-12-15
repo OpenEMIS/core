@@ -56,9 +56,14 @@ class ImportLinkBehavior extends Behavior
         }
     }
 
-    public function viewAfterActionImportv4(EventInterface $event, Entity $entity, ArrayObject $extra)
+    // POCOR-9970: ViewBehavior dispatches `false` when the record does not exist; a strict
+    // `Entity` hint threw a TypeError (shown as a 404) instead of letting it redirect to index.
+    public function viewAfterActionImportv4(EventInterface $event, Entity|bool|null $entity, ArrayObject $extra)
     {
-        $model = $this->_table;//POCOR-9349 
+        if (!$entity) {
+            return;
+        }
+        $model = $this->_table;//POCOR-9349
         $request = $model->request;//POCOR-9349 
         if ($request->getParam('action') == 'Surveys') {
             $attr = $this->_table->getButtonAttr();

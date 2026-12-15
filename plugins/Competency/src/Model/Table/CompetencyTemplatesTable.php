@@ -106,7 +106,9 @@ class CompetencyTemplatesTable extends ControllerActionTable
     // POCOR-9970: ViewBehavior/EditBehavior pass `false` here when the record is not found
     // (stale/incomplete key). A strict `Entity` type hint raised a TypeError that was shown
     // as a 404; returning early lets the behavior redirect back to the index instead.
-    public function viewAfterAction(EventInterface $event, $entity, ArrayObject $extra)
+    // The same event is also handled by ImportLinkBehavior::viewAfterActionImportv4 and
+    // OpenEmisBehavior::editAfterAction - both must accept `false` too.
+    public function viewAfterAction(EventInterface $event, Entity|bool|null $entity, ArrayObject $extra)
     {
         if (!$entity instanceof Entity) {
             return;
@@ -118,7 +120,7 @@ class CompetencyTemplatesTable extends ControllerActionTable
         $this->controller->Navigation->substituteCrumb(Inflector::humanize(Inflector::underscore($this->getAlias())), $header);
     }
 
-    public function editAfterAction(EventInterface $event, $entity, ArrayObject $extra)
+    public function editAfterAction(EventInterface $event, Entity|bool|null $entity, ArrayObject $extra)
     {
         if (!$entity instanceof Entity) { // POCOR-9970
             return;
@@ -135,7 +137,7 @@ class CompetencyTemplatesTable extends ControllerActionTable
         $query->where([$this->aliasField('academic_period_id') => $extra['selectedPeriod']]);
     }
 
-    public function addEditAfterAction(EventInterface $event, $entity, ArrayObject $extra)
+    public function addEditAfterAction(EventInterface $event, Entity|bool|null $entity, ArrayObject $extra)
     {
         if (!$entity instanceof Entity) { // POCOR-9970
             return;
