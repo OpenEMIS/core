@@ -658,6 +658,7 @@ class TransitionTable extends ControllerActionTable
                 'grade_order' => 'EducationGrades.order',
                 'programme_code' => 'EducationProgrammes.code',
                 'programme_name' => 'EducationProgrammes.name',
+                'same_grade_promotion' => 'EducationProgrammes.same_grade_promotion',
             ])
             ->innerJoin(['EducationGrades' => 'education_grades'], [
                 'EducationGrades.id = ' . $InstitutionStudents->aliasField('education_grade_id')
@@ -681,6 +682,7 @@ class TransitionTable extends ControllerActionTable
                 'grade_order' => $EducationGrades->aliasField('order'),
                 'programme_code' => 'EducationProgrammes.code',
                 'programme_name' => 'EducationProgrammes.name',
+                'same_grade_promotion' => 'EducationProgrammes.same_grade_promotion',
             ])
             ->innerJoin(['EducationProgrammes' => 'education_programmes'], [
                 'EducationProgrammes.id = ' . $EducationGrades->aliasField('education_programme_id')
@@ -707,7 +709,10 @@ class TransitionTable extends ControllerActionTable
             $this->StudentStatuses->get($previous['student_status_id'])->code,
             $previous,
             $current,
-            $transferredOut
+            $transferredOut,
+            // POCOR-4746: Student Promotion reads the flag from the from-grade's programme
+            // (last year's) - honour it when set on either year's programme
+            !empty($previous['same_grade_promotion']) || !empty($current['same_grade_promotion'])
         );
         if ($statusCode === null) {
             return;
@@ -730,8 +735,10 @@ class TransitionTable extends ControllerActionTable
      * @param array $previous grade_code, grade_name, grade_order, programme_code, programme_name
      * @param array $current the same keys for the grade of the current enrolment
      * @param bool $transferredOut the student moved to another institution during that year
+     * @param bool $sameGradePromotion the programme promotes into the same-named grade
+     *   (education_programmes.same_grade_promotion = 1)
      */
-    public static function previousYearStatusCode(string $previousStatusCode, array $previous, array $current, bool $transferredOut): ?string
+    public static function previousYearStatusCode(string $previousStatusCode, array $previous, array $current, bool $transferredOut, bool $sameGradePromotion = false): ?string
     {
         if (!in_array($previousStatusCode, ['PROMOTED', 'REPEATED', 'TRANSFERRED'])) {
             return null;
@@ -745,6 +752,11 @@ class TransitionTable extends ControllerActionTable
             return 'TRANSFERRED';
         }
         $sameGrade = self::educationKey($previous, 'grade') === self::educationKey($current, 'grade');
+        // code review: with same-grade promotion (POCOR-4746) Student Promotion sets Promoted and
+        // moves the student into the same-named grade - that is a promotion, not a repeat
+        if ($sameGrade && $sameGradePromotion && $previousStatusCode === 'PROMOTED') {
+            return null;
+        }
         if ($sameGrade || $current['grade_order'] < $previous['grade_order']) {
             return 'REPEATED';
         }
