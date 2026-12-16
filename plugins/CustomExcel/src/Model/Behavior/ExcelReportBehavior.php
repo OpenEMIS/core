@@ -1592,9 +1592,15 @@ class ExcelReportBehavior extends Behavior
 
                 $attr['mime_type'] = $mimeType;
 
-                $tempImagePath = TMP . "temp_logo_$institutionId.$logoExt";
+                // POCOR-9965: one file per process, so parallel report card workers for the same school
+                // don't delete each other's logo before it is saved into the spreadsheet.
+                $tempImagePath = TMP . "temp_logo_{$institutionId}_" . getmypid() . ".$logoExt";
 
-                if (!file_exists($tempImagePath)) {
+                // Write it once per render; never reuse a file this render did not write (e.g. one left by an
+                // earlier failed render whose process id was reused, which may hold an outdated logo).
+                $ownedByThisRender = $extra->offsetExists('temp_logo') && $extra['temp_logo'] === $tempImagePath;
+                if (!$ownedByThisRender || !file_exists($tempImagePath)) {
+                    rewind($imageContent);
                     file_put_contents($tempImagePath, stream_get_contents($imageContent));
                     $extra['temp_logo'] = $tempImagePath;
                 }

@@ -11,6 +11,7 @@ use Cake\I18n\Date;
 use DateTime;
 use Cake\Console\Shell;
 use Cake\I18n\FrozenTime;
+use Cake\Datasource\ConnectionManager;
 
 class GenerateAllReportCardsShell extends Shell
 {
@@ -70,6 +71,7 @@ class GenerateAllReportCardsShell extends Shell
                 } catch (\Exception $e) {
                     $this->out('Error in update report ' . $recordToProcess['student_id']);
                     $this->out($e->getMessage());
+                    unset($e); // POCOR-9965: release it so it can't keep the DB connection open past the disconnect
                 }
 
                 $excelParams = new ArrayObject([]);
@@ -78,9 +80,15 @@ class GenerateAllReportCardsShell extends Shell
 
                 try {
                     $this->ReportCards->renderExcelTemplate($excelParams);
-                } catch (\Exception $e) {
+                } catch (\Throwable $e) { // POCOR-9965: also catch PHP Errors (e.g. TypeError) so the chain continues
                     $this->out('Error generating Report Card for Student One ' . $recordToProcess['student_id']);
-                    $this->out($e->getMessage());
+                    $this->out(get_class($e) . ': ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
+                    // Release it: its stack trace can hold DB objects, which would stop the disconnect before spawning from closing the socket.
+                    unset($e);
+                }
+                // POCOR-9965: a failed render does not delete its temp logo; remove it here.
+                if (isset($excelParams['temp_logo']) && is_file($excelParams['temp_logo'])) {
+                    @unlink($excelParams['temp_logo']);
                 }
 
                 $this->out('End generating report card for Student Two ' . $recordToProcess['student_id'] . ' (' . FrozenTime::now() . ')');
@@ -104,9 +112,26 @@ class GenerateAllReportCardsShell extends Shell
 
     private function recursiveCallToMyself($args)
     {
-        $cmd = ROOT . DS . 'bin' . DS . 'cake GenerateAllReportCards ' . $args[0] . " " . $args[1];
+        // POCOR-9965: close this worker's database connection before starting the next worker.
+        // The child inherits the open socket and this process ends with kill -9 (no clean close),
+        // so without this every student processed left one idle connection open on MySQL.
+        try {
+            ConnectionManager::get('default')->getDriver()->disconnect();
+        } catch (\Exception $ex) {
+            $this->out('error : ' . __METHOD__ . ' could not disconnect before spawning : ' . $ex->getMessage());
+        }
+        $cmd = ROOT . DS . 'bin' . DS . 'cake GenerateAllReportCards ' . escapeshellarg($args[0]) . ' ' . escapeshellarg($args[1]);
         $logs = ROOT . DS . 'logs' . DS . 'GenerateAllReportCards.log & echo $!';
-        $shellCmd = $cmd . ' >> ' . $logs;
+        // POCOR-9965: start the next worker without this worker's open files and sockets.
+        // Without this every worker inherits (and keeps open) the DB connections of all workers before it,
+        // so idle MySQL connections grow by one per student. Only stdin/stdout/stderr are kept.
+        $closeInheritedFds = 'for f in /proc/$$/fd/*; do n=${f##*/}; case $n in *[!0-9]*|0|1|2) ;; *) eval "exec $n>&-" 2>/dev/null ;; esac; done; ';
+        if (is_executable('/bin/bash')) {
+            $shellCmd = '/bin/bash -c ' . escapeshellarg($closeInheritedFds . 'exec ' . $cmd) . ' >> ' . $logs;
+        } else {
+            $this->out('warning: /bin/bash not found, starting next worker without closing inherited file descriptors');
+            $shellCmd = $cmd . ' >> ' . $logs; // no bash: start it as before
+        }
         try {
             $pid = exec($shellCmd);
         } catch (\Exception $ex) {

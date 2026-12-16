@@ -251,7 +251,10 @@ class OpenEmisBehavior extends Behavior
         }
     }
 
-    public function editAfterAction(EventInterface $event, ?Entity $entity, ArrayObject $extra) //POCOR-4477: nullable entity, same fix as deleteAfterAction (POCOR-9257) - editBeforeQuery can legitimately filter the row out
+    //POCOR-4477: nullable entity, same fix as deleteAfterAction (POCOR-9257) - editBeforeQuery can legitimately filter the row out
+    //POCOR-9970: bool added - EditBehavior initialises $entity to false when the record does not exist
+    //(e.g. deleted in another tab); `?Entity` rejected false with a TypeError, rendered as a 404.
+    public function editAfterAction(EventInterface $event, Entity|bool|null $entity, ArrayObject $extra)
     {
         if (!$entity) {
             $this->_table->Alert->warning('general.notExists');

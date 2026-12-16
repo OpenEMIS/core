@@ -897,8 +897,7 @@ class ReportCardsTable extends AppTable
                 $academicPeriodName = (string)$AcademicPeriods->find()
                     ->select([$AcademicPeriods->aliasField('name')])
                     ->where([$AcademicPeriods->aliasField('id') => $params['academic_period_id']])
-                    ->extract('name')
-                    ->first();
+                    ->first()?->name; // SOGYMOE-590: no extract() on a query (deprecated in CakePHP 5)
             }
 
             $ConfigItems = self::getDynamicTableInstance('Configuration.ConfigItems');
@@ -1708,6 +1707,8 @@ class ReportCardsTable extends AppTable
                 INNER JOIN academic_periods
                 ON academic_periods.id = institution_subject_students.academic_period_id
                 WHERE institution_subject_students.academic_period_id = $academic_period_id
+                AND institution_subject_students.student_id = $student_id
+                AND institution_subject_students.institution_class_id = $institution_class_id
                 AND IF((CURRENT_DATE >= academic_periods.start_date AND CURRENT_DATE <= academic_periods.end_date), institution_subject_students.student_status_id = 1, institution_subject_students.student_status_id IN (1, 7, 6, 8))
                 GROUP BY institution_subject_students.academic_period_id
                     ,institution_subject_students.institution_id
@@ -1792,8 +1793,7 @@ class ReportCardsTable extends AppTable
             $schoolDays = $AcademicPeriods->find()
                 ->select([$AcademicPeriods->aliasField('school_days')])
                 ->where([$AcademicPeriods->aliasField('id') => $params['academic_period_id']])
-                ->extract('school_days')
-                ->first();
+                ->first()?->school_days; // SOGYMOE-590: no extract() on a query (deprecated in CakePHP 5)
 
             $conn = ConnectionManager::get('default');
             $events = $conn->execute(
