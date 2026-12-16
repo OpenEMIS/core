@@ -1361,12 +1361,18 @@ class InstitutionClassStudentsTable extends AppTable
                     $Staff->aliasField('last_name')
                 ])
                 ->matching('SubjectStudents')
+                // POCOR-9974: join on the literal values passed into this finder (and this
+                // table's own student_id column) instead of $StudentReportCards's columns --
+                // $StudentReportCards is only LEFT JOINed above, so when a student has no
+                // institution_students_report_cards row yet, every one of its columns is NULL
+                // and this join's ON clause silently became "x = NULL" (always false), hiding
+                // an already-saved comment until report card generation created that row.
                 ->leftJoin([$ReportCardsComments->getAlias() => $ReportCardsComments->getTable()], [
-                    $ReportCardsComments->aliasField('report_card_id = ') . $StudentReportCards->aliasField('report_card_id'),
-                    $ReportCardsComments->aliasField('student_id = ') . $StudentReportCards->aliasField('student_id'),
-                    $ReportCardsComments->aliasField('institution_id = ') . $StudentReportCards->aliasField('institution_id'),
-                    $ReportCardsComments->aliasField('academic_period_id = ') . $StudentReportCards->aliasField('academic_period_id'),
-                    $ReportCardsComments->aliasField('education_grade_id = ') . $StudentReportCards->aliasField('education_grade_id'),
+                    $ReportCardsComments->aliasField('report_card_id') => $reportCardId,
+                    $ReportCardsComments->aliasField('student_id = ') . $this->aliasField('student_id'),
+                    $ReportCardsComments->aliasField('institution_id') => $institutionId,
+                    $ReportCardsComments->aliasField('academic_period_id') => $academicPeriodId,
+                    $ReportCardsComments->aliasField('education_grade_id') => $educationGradeId,
                     $ReportCardsComments->aliasField('education_subject_id') => $educationSubjectId
                 ])
                 ->leftJoin([$Staff->getAlias() => $Staff->getTable()], [
