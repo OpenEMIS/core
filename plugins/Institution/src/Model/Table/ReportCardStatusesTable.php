@@ -21,9 +21,12 @@ use Cake\Datasource\ConnectionManager;
 
 //POCOR-6785
 use App\Model\Table\ControllerActionTable;
+use Institution\Model\Traits\ReportCardBulkDownloadTrait; // POCOR-9976
 
 class ReportCardStatusesTable extends ControllerActionTable
 {
+    use ReportCardBulkDownloadTrait; // POCOR-9976
+
     private $statusOptions = [];
     private $reportProcessList = [];
 
@@ -1179,95 +1182,107 @@ class ReportCardStatusesTable extends ControllerActionTable
 
     public function mergeAnddownloadAllPdf(EventInterface $event, ArrayObject $extra)
     {
-        // ini_set('max_execution_time', '1500');
+        // POCOR-9976: each request works in its own folder and reads the PDFs in small batches.
+        // Before, every merge used the shared names ReportCards_<Ymd>_<n>.pdf, so two merges at
+        // the same time returned another class's report cards or lost some of their own.
         $params = $this->getQueryString();
         $statusArray = [self::GENERATED, self::PUBLISHED];
-        $files = $this->StudentsReportCards->find()
-            ->contain(['Students', 'ReportCards'])
-            ->where([
-                $this->StudentsReportCards->aliasField('institution_id') => $params['institution_id'],
-                $this->StudentsReportCards->aliasField('institution_class_id') => $params['institution_class_id'],
-                $this->StudentsReportCards->aliasField('report_card_id') => $params['report_card_id'],
-                $this->StudentsReportCards->aliasField('status IN ') => $statusArray,
-                $this->StudentsReportCards->aliasField('file_name IS NOT NULL'),
-                $this->StudentsReportCards->aliasField('file_content IS NOT NULL'),
-                $this->StudentsReportCards->aliasField('file_content_pdf IS NOT NULL')
-            ])
-            ->toArray();
+        $table = $this->StudentsReportCards;
+        $conditions = [
+            $table->aliasField('institution_id') => $params['institution_id'],
+            $table->aliasField('institution_class_id') => $params['institution_class_id'],
+            $table->aliasField('report_card_id') => $params['report_card_id'],
+            $table->aliasField('status IN ') => $statusArray,
+            $table->aliasField('file_name IS NOT NULL'),
+            $table->aliasField('file_content IS NOT NULL'),
+            $table->aliasField('file_content_pdf IS NOT NULL')
+        ];
+        // same order as the student list on the Report Cards page
+        $ids = $this->findBulkDownloadIds($table, $conditions, ['Students.first_name', 'Students.last_name', $table->aliasField('id')]);
 
-        if (!empty($files)) {
-            header('Content-type: application/pdf');
-            header('Content-Disposition: inline; filename="' . $fileName . '"');
-            header('Content-Transfer-Encoding: binary');
-            header('Accept-Ranges: bytes');
-            $filePaths = [];
-
-            $path = WWW_ROOT . 'export' . DS . 'customexcel' . DS;
-            $counter = 0;
-            foreach ($files as $file) {
-                $filename = 'ReportCards' . '_' . date('Ymd') . '_' . $counter . '.pdf';
-                $filepath = $path . $filename;
-                $pdfBinary = null;
-                try {
-                    $pdfBinary = $this->getFile($file->file_content_pdf);
-                } catch (\Throwable $e) {
-                    Log::error(sprintf(
-                        'PDF decode failed for report_card_id=%s: %s',
-                        $file->id ?? 'unknown',
-                        $e->getMessage()
-                    ));
-                    continue; // skip this PDF, do NOT break the whole download
-                }
-
-
-// --- PDF sanity checks ---
-                if (empty($pdfBinary) || strlen($pdfBinary) < 100) {
-                    // skip broken/empty PDF
-                    try {
-                        $this->StudentsReportCards->updateAll(
-                            ['file_content_pdf' => null],
-                            ['id' => $file->id]
-                        );
-                    } catch (\Throwable $dbEx) {
-                        Log::error(sprintf(
-                            'Failed to clear PDF blob for report_card_id=%s: %s',
-                            $file->id ?? 'unknown',
-                            $dbEx->getMessage()
-                        ));
-                    }
-                    continue;
-                }
-
-//                if (strncmp($pdfBinary, '%PDF', 4) !== 0) {
-//                    // not a valid PDF header
-//                    continue;
-//                }
-// -------------------------
-
-                file_put_contents($filepath, $pdfBinary);
-                $filePaths[] = $path . $filename;
-                $counter++;  // POCOR-9537: Increment counter to ensure unique filenames
-
-            }
-            if (!empty($filePaths)) {
-                $this->mergePDFFiles($filePaths);
-            }
-            exit();
-        } else {
+        if (empty($ids)) {
             $event->stopPropagation();
             $this->Alert->warning('ReportCardStatuses.noFilesToDownload');
             return $this->controller->redirect($this->url('index'));
         }
+
+        $this->releaseSessionLockForDownload();
+
+        $mpdf = null;
+        $workDir = null;
+        try {
+            $workDir = $this->createBulkDownloadWorkDir('merge');
+            $filePaths = [];
+            $counter = 0;
+            $this->eachBulkDownloadRow($table, $ids, ['file_content_pdf'], function (array $row) use ($table, $workDir, &$filePaths, &$counter) {
+                try {
+                    $pdfBinary = $this->readBulkDownloadBlob($row['file_content_pdf']);
+                } catch (\Throwable $e) {
+                    Log::error(sprintf(
+                        'PDF decode failed for report_card_id=%s: %s',
+                        $row['id'] ?? 'unknown',
+                        $e->getMessage()
+                    ));
+                    return; // skip this PDF, do NOT break the whole download
+                }
+
+                // --- PDF sanity checks ---
+                if (empty($pdfBinary) || strlen($pdfBinary) < 100) {
+                    // skip broken/empty PDF
+                    try {
+                        $table->updateAll(
+                            ['file_content_pdf' => null],
+                            ['id' => $row['id']]
+                        );
+                    } catch (\Throwable $dbEx) {
+                        Log::error(sprintf(
+                            'Failed to clear PDF blob for report_card_id=%s: %s',
+                            $row['id'] ?? 'unknown',
+                            $dbEx->getMessage()
+                        ));
+                    }
+                    return;
+                }
+
+                $filepath = $workDir . 'rc_' . $counter . '.pdf';
+                file_put_contents($filepath, $pdfBinary);
+                unset($pdfBinary);
+                $filePaths[] = $filepath;
+                $counter++;
+            });
+
+            if (!empty($filePaths)) {
+                $mpdf = $this->mergePDFFiles($filePaths);
+            }
+        } catch (\Throwable $e) {
+            Log::error('Merge and Download PDF failed: ' . $e->getMessage());
+            $mpdf = null;
+        } finally {
+            $this->removeBulkDownloadWorkDir($workDir);
+        }
+
+        if ($mpdf === null) {
+            $event->stopPropagation();
+            $this->Alert->warning('ReportCardStatuses.noFilesToDownload');
+            return $this->controller->redirect($this->url('index'));
+        }
+
+        $mpdf->Output('mergedPDFReport.pdf', 'D');
+        exit();
     }
 
 
+    /**
+     * Merges the given PDF files into one document.
+     * POCOR-9976: returns the document instead of sending it, and null when no PDF could be merged.
+     * The caller sends it and deletes the files.
+     */
     private function mergePDFFiles(
         array $filenames,
-              $outFile = '',
               $title = '',
               $author = '',
               $subject = ''
-    )
+    ): ?\Mpdf\Mpdf
     {
         // Detect base page size from first valid PDF
         $width = 297;
@@ -1282,6 +1297,7 @@ class ReportCardStatusesTable extends ControllerActionTable
                 $width = $wh['width'] ?? 297;
                 $height = $wh['height'] ?? 210;
             }
+            unset($probe);
         } catch (\Throwable $e) {
             Log::warning('PDF probe failed, using default size: ' . $e->getMessage());
         }
@@ -1342,19 +1358,12 @@ class ReportCardStatusesTable extends ControllerActionTable
             }
         }
 
-        // Cleanup temp files
-        foreach ($filenames as $filepath) {
-            @unlink($filepath);
-        }
-
         if ($mergedCount === 0) {
-            throw new \RuntimeException('No valid PDFs to merge');
+            Log::warning('Merge and Download PDF: no valid PDFs to merge');
+            return null;
         }
 
-        $mpdf->Output(
-            $outFile ?: 'mergedPDFReport.pdf',
-            'D'
-        );
+        return $mpdf;
     }
 
 
@@ -1843,48 +1852,46 @@ class ReportCardStatusesTable extends ControllerActionTable
         // only download report cards with generated or published status
         $statusArray = [self::GENERATED, self::PUBLISHED];
 
-        $files = $this->StudentsReportCards->find()
-            ->contain(['Students', 'ReportCards'])
-            ->where([
-                $this->StudentsReportCards->aliasField('institution_id') => $params['institution_id'],
-                $this->StudentsReportCards->aliasField('institution_class_id') => $params['institution_class_id'],
-                $this->StudentsReportCards->aliasField('report_card_id') => $params['report_card_id'],
-                $this->StudentsReportCards->aliasField('status IN ') => $statusArray,
-                $this->StudentsReportCards->aliasField('file_name IS NOT NULL'),
-                $this->StudentsReportCards->aliasField('file_content IS NOT NULL')
-            ])
-            ->toArray();
-        ConnectionManager::get('default')->disconnect();
+        // POCOR-9976: read only the needed columns, in small batches, into a zip in a per-request folder
+        $table = $this->StudentsReportCards;
+        $conditions = [
+            $table->aliasField('institution_id') => $params['institution_id'],
+            $table->aliasField('institution_class_id') => $params['institution_class_id'],
+            $table->aliasField('report_card_id') => $params['report_card_id'],
+            $table->aliasField('status IN ') => $statusArray,
+            $table->aliasField('file_name IS NOT NULL'),
+            $table->aliasField('file_content IS NOT NULL')
+        ];
+        $ids = $this->findBulkDownloadIds($table, $conditions, [$table->aliasField('id')]);
 
-        if (!empty($files)) {
-            $path = WWW_ROOT . 'export' . DS . 'customexcel' . DS;
+        if (!empty($ids)) {
+            $this->releaseSessionLockForDownload();
             $zipName = 'ReportCards' . '_' . date('Ymd') . 'T' . date('His') . '.zip';
-            $filepath = $path . $zipName;
+            $workDir = $this->createBulkDownloadWorkDir('zip');
+            $filepath = $workDir . $zipName;
 
             $zip = new ZipArchive;
-            $zip->open($filepath, ZipArchive::CREATE);
-            foreach ($files as $file) {
-                $content = $this->getFile($file->file_content);
-                if ($content !== false) {
-                    $zip->addFromString($file->file_name, $content);
-                    unset($content); // Free up memory
+            $zip->open($filepath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+            $added = 0;
+            $this->eachBulkDownloadRow($table, $ids, ['file_name', 'file_content'], function (array $row) use ($zip, $filepath, &$added) {
+                $entryName = $row['file_name'];
+                $zip->addFromString($entryName, $this->readBulkDownloadBlob($row['file_content']));
+                $added++;
+                if ($added % $this->bulkDownloadChunkSize === 0) {
+                    // write the batch to disk so the zip does not keep every file in memory
+                    $zip->close();
+                    $zip->open($filepath);
                 }
-            }
+            });
             $zip->close();
-            header("Pragma: public", true);
-            header("Expires: 0"); // set expiration time
-            header("Cache-Control: must-revalidate, post-check=0, pre-check=0");
-            header("Content-Type: application/force-download");
-            header("Content-Type: application/zip");
-            header("Content-Length: " . filesize($filepath));
-            header("Content-Disposition: attachment; filename=" . $zipName);
-            readfile($filepath);
-            // ob_clean();
-            // flush();
-            // sleep(10);
+            ConnectionManager::get('default')->disconnect();
 
-            // delete file after download
-            unlink($filepath);
+            try {
+                $this->sendBulkDownloadZip($filepath, $zipName);
+            } finally {
+                // delete file after download
+                $this->removeBulkDownloadWorkDir($workDir);
+            }
             exit();
         } else {
             $event->stopPropagation();
@@ -1903,48 +1910,47 @@ class ReportCardStatusesTable extends ControllerActionTable
         // only download report cards with generated or published status
         $statusArray = [self::GENERATED, self::PUBLISHED];
 
-        $files = $this->StudentsReportCards->find()
-            ->contain(['Students', 'ReportCards'])
-            ->where([
-                $this->StudentsReportCards->aliasField('institution_id') => $params['institution_id'],
-                $this->StudentsReportCards->aliasField('institution_class_id') => $params['institution_class_id'],
-                $this->StudentsReportCards->aliasField('report_card_id') => $params['report_card_id'],
-                $this->StudentsReportCards->aliasField('status IN ') => $statusArray,
-                $this->StudentsReportCards->aliasField('file_name IS NOT NULL'),
-                $this->StudentsReportCards->aliasField('file_content IS NOT NULL'),
-                $this->StudentsReportCards->aliasField('file_content_pdf IS NOT NULL')
-            ])
-            ->toArray();
+        // POCOR-9976: read only the needed columns, in small batches, into a zip in a per-request folder
+        $table = $this->StudentsReportCards;
+        $conditions = [
+            $table->aliasField('institution_id') => $params['institution_id'],
+            $table->aliasField('institution_class_id') => $params['institution_class_id'],
+            $table->aliasField('report_card_id') => $params['report_card_id'],
+            $table->aliasField('status IN ') => $statusArray,
+            $table->aliasField('file_name IS NOT NULL'),
+            $table->aliasField('file_content IS NOT NULL'),
+            $table->aliasField('file_content_pdf IS NOT NULL')
+        ];
+        $ids = $this->findBulkDownloadIds($table, $conditions, [$table->aliasField('id')]);
 
-        if (!empty($files)) {
-            $path = WWW_ROOT . 'export' . DS . 'customexcel' . DS;
+        if (!empty($ids)) {
+            $this->releaseSessionLockForDownload();
             $zipName = 'ReportCards' . '_' . date('Ymd') . 'T' . date('His') . '.zip';
-            $filepath = $path . $zipName;
+            $workDir = $this->createBulkDownloadWorkDir('zip');
+            $filepath = $workDir . $zipName;
 
             $zip = new ZipArchive;
-            $zip->open($filepath, ZipArchive::CREATE);
-
-            foreach ($files as $file) {
-                $fileName = $file->file_name;
-                $fileNameData = explode(".", $fileName);
-                $fileName = $fileNameData[0] . '.pdf';
-
-                $zip->addFromString($fileName, $this->getFile($file->file_content_pdf));
-
-            }
+            $zip->open($filepath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+            $added = 0;
+            $this->eachBulkDownloadRow($table, $ids, ['file_name', 'file_content_pdf'], function (array $row) use ($zip, $filepath, &$added) {
+                $fileNameData = explode(".", $row['file_name']);
+                $entryName = $fileNameData[0] . '.pdf';
+                $zip->addFromString($entryName, $this->readBulkDownloadBlob($row['file_content_pdf']));
+                $added++;
+                if ($added % $this->bulkDownloadChunkSize === 0) {
+                    // write the batch to disk so the zip does not keep every file in memory
+                    $zip->close();
+                    $zip->open($filepath);
+                }
+            });
             $zip->close();
 
-            header("Pragma: public", true);
-            header("Expires: 0"); // set expiration time
-            header("Cache-Control: must-revalidate, post-check=0, pre-check=0");
-            header("Content-Type: application/force-download");
-            header("Content-Type: application/zip");
-            header("Content-Length: " . filesize($filepath));
-            header("Content-Disposition: attachment; filename=" . $zipName);
-            readfile($filepath);
-
-            // delete file after download
-            unlink($filepath);
+            try {
+                $this->sendBulkDownloadZip($filepath, $zipName);
+            } finally {
+                // delete file after download
+                $this->removeBulkDownloadWorkDir($workDir);
+            }
             exit();
         } else {
             $event->stopPropagation();
