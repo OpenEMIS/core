@@ -4975,8 +4975,6 @@ class InstitutionRepository extends Controller
             $institutionClass['name'] = $data['name'];
             $institutionClass['staff_id'] = $data['staff_id'];
             $institutionClass['institution_shift_id'] = $data['institution_shift_id'];
-            $institutionClass['institution_unit_id'] = $data['institution_unit_id'];
-            $institutionClass['institution_course_id'] = $data['institution_course_id'];
             $institutionClass['capacity'] = $data['capacity'];
             $institutionClass['total_male_students'] = $maleCount;
             $institutionClass['total_female_students'] = $femaleCount;

@@ -2492,16 +2492,6 @@ class InstitutionService extends Controller
             $errors['staff_id'] = 'Invalid Staff Id.';
         }
 
-        $units = $this->institutionRepository->institutionUnits();
-        if (isset($data['institution_unit_id']) && !in_array($data['institution_unit_id'], array_column($units->toArray(), 'id'))) {
-            $errors['institution_unit_id'] = 'Invalid Institution Unit Id';
-        }
-
-        $courses = $this->institutionRepository->institutionCourses();
-        if (isset($data['institution_course_id']) && !in_array($data['institution_course_id'], array_column($courses->toArray(), 'id'))) {
-            $errors['institution_course_id'] = 'Invalid Institution Course Id';
-        }
-
         $capacity = $this->institutionRepository->institutionClassCapacity();
 
         $maxAllowed = !empty($capacity->value) ? $capacity->value : $capacity->default_value;
