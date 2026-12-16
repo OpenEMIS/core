@@ -14,7 +14,6 @@ use Cake\Event\EventInterface;
 use Cake\Log\Log;
 use Cake\Datasource\ConnectionManager;
 use App\Model\Table\ControllerActionTable;
-use Institution\Model\Traits\ReportCardBulkDownloadTrait; // POCOR-9976
 
 /**
  * StudentsReportCardsArchivesTable
@@ -29,8 +28,6 @@ use Institution\Model\Traits\ReportCardBulkDownloadTrait; // POCOR-9976
 
 class StudentsReportCardsArchivesTable extends ControllerActionTable
 {
-    use ReportCardBulkDownloadTrait; // POCOR-9976
-
     private $allDayOptions = [];
     private $statusOptions = [];
     private $reportProcessList = [];
@@ -1253,46 +1250,50 @@ class StudentsReportCardsArchivesTable extends ControllerActionTable
         // only download report cards with generated or published status
         $statusArray = [self::GENERATED, self::PUBLISHED];
 
-        // POCOR-9976: read only the needed columns, in small batches, into a zip in a per-request folder
-        $table = $this->StudentsReportCardsArchived;
-        $conditions = [
-            $table->aliasField('institution_id') => $params['institution_id'],
-            $table->aliasField('institution_class_id') => $params['institution_class_id'],
-            $table->aliasField('report_card_id') => $params['report_card_id'],
-            $table->aliasField('status IN ') => $statusArray,
-            $table->aliasField('file_name IS NOT NULL'),
-            $table->aliasField('file_content IS NOT NULL')
-        ];
-        $ids = $this->findBulkDownloadIds($table, $conditions, [$table->aliasField('id')]);
+        $files = $this->StudentsReportCardsArchived->find()
+            // POCOR-9976: only the columns used below (not the template, photo or other blobs)
+            ->select([$this->StudentsReportCardsArchived->aliasField('file_name'), $this->StudentsReportCardsArchived->aliasField('file_content')])
+            ->where([
+                $this->StudentsReportCardsArchived->aliasField('institution_id') => $params['institution_id'],
+                $this->StudentsReportCardsArchived->aliasField('institution_class_id') => $params['institution_class_id'],
+                $this->StudentsReportCardsArchived->aliasField('report_card_id') => $params['report_card_id'],
+                $this->StudentsReportCardsArchived->aliasField('status IN ') => $statusArray,
+                $this->StudentsReportCardsArchived->aliasField('file_name IS NOT NULL'),
+                $this->StudentsReportCardsArchived->aliasField('file_content IS NOT NULL')
+            ])
+            ->toArray();
+        ConnectionManager::get('default')->disconnect();
 
-        if (!empty($ids)) {
-            $this->releaseSessionLockForDownload();
+        if (!empty($files)) {
+            $path = WWW_ROOT . 'export' . DS . 'customexcel' . DS;
             $zipName = 'ReportCards' . '_' . date('Ymd') . 'T' . date('His') . '.zip';
-            $workDir = $this->createBulkDownloadWorkDir('zip');
-            $filepath = $workDir . $zipName;
+            // POCOR-9976: unique name on disk, so downloads in the same second do not share one zip; the user still gets $zipName
+            $filepath = $path . bin2hex(random_bytes(8)) . '_' . $zipName;
 
             $zip = new ZipArchive;
-            $zip->open($filepath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
-            $added = 0;
-            $this->eachBulkDownloadRow($table, $ids, ['file_name', 'file_content'], function (array $row) use ($zip, $filepath, &$added) {
-                $entryName = $row['file_name'];
-                $zip->addFromString($entryName, $this->readBulkDownloadBlob($row['file_content']));
-                $added++;
-                if ($added % $this->bulkDownloadChunkSize === 0) {
-                    // write the batch to disk so the zip does not keep every file in memory
-                    $zip->close();
-                    $zip->open($filepath);
+            $zip->open($filepath, ZipArchive::CREATE);
+            foreach ($files as $file) {
+                $content = $this->getFile($file->file_content);
+                if ($content !== false) {
+                    $zip->addFromString($file->file_name, $content);
+                    unset($content); // Free up memory
                 }
-            });
-            $zip->close();
-            ConnectionManager::get('default')->disconnect();
-
-            try {
-                $this->sendBulkDownloadZip($filepath, $zipName);
-            } finally {
-                // delete file after download
-                $this->removeBulkDownloadWorkDir($workDir);
             }
+            $zip->close();
+            header("Pragma: public", true);
+            header("Expires: 0"); // set expiration time
+            header("Cache-Control: must-revalidate, post-check=0, pre-check=0");
+            header("Content-Type: application/force-download");
+            header("Content-Type: application/zip");
+            header("Content-Length: " . filesize($filepath));
+            header("Content-Disposition: attachment; filename=" . $zipName);
+            readfile($filepath);
+            // ob_clean();
+            // flush();
+            // sleep(10);
+
+            // delete file after download
+            unlink($filepath);
             exit();
         } else {
             $event->stopPropagation();
@@ -1311,47 +1312,50 @@ class StudentsReportCardsArchivesTable extends ControllerActionTable
         // only download report cards with generated or published status
         $statusArray = [self::GENERATED, self::PUBLISHED];
 
-        // POCOR-9976: read only the needed columns, in small batches, into a zip in a per-request folder
-        $table = $this->StudentsReportCardsArchived;
-        $conditions = [
-            $table->aliasField('institution_id') => $params['institution_id'],
-            $table->aliasField('institution_class_id') => $params['institution_class_id'],
-            $table->aliasField('report_card_id') => $params['report_card_id'],
-            $table->aliasField('status IN ') => $statusArray,
-            $table->aliasField('file_name IS NOT NULL'),
-            $table->aliasField('file_content IS NOT NULL'),
-            $table->aliasField('file_content_pdf IS NOT NULL')
-        ];
-        $ids = $this->findBulkDownloadIds($table, $conditions, [$table->aliasField('id')]);
+        $files = $this->StudentsReportCardsArchived->find()
+            // POCOR-9976: only the columns used below (not the template, photo or other blobs)
+            ->select([$this->StudentsReportCardsArchived->aliasField('file_name'), $this->StudentsReportCardsArchived->aliasField('file_content_pdf')])
+            ->where([
+                $this->StudentsReportCardsArchived->aliasField('institution_id') => $params['institution_id'],
+                $this->StudentsReportCardsArchived->aliasField('institution_class_id') => $params['institution_class_id'],
+                $this->StudentsReportCardsArchived->aliasField('report_card_id') => $params['report_card_id'],
+                $this->StudentsReportCardsArchived->aliasField('status IN ') => $statusArray,
+                $this->StudentsReportCardsArchived->aliasField('file_name IS NOT NULL'),
+                $this->StudentsReportCardsArchived->aliasField('file_content IS NOT NULL'),
+                $this->StudentsReportCardsArchived->aliasField('file_content_pdf IS NOT NULL')
+            ])
+            ->toArray();
 
-        if (!empty($ids)) {
-            $this->releaseSessionLockForDownload();
+        if (!empty($files)) {
+            $path = WWW_ROOT . 'export' . DS . 'customexcel' . DS;
             $zipName = 'ReportCards' . '_' . date('Ymd') . 'T' . date('His') . '.zip';
-            $workDir = $this->createBulkDownloadWorkDir('zip');
-            $filepath = $workDir . $zipName;
+            // POCOR-9976: unique name on disk, so downloads in the same second do not share one zip; the user still gets $zipName
+            $filepath = $path . bin2hex(random_bytes(8)) . '_' . $zipName;
 
             $zip = new ZipArchive;
-            $zip->open($filepath, ZipArchive::CREATE | ZipArchive::OVERWRITE);
-            $added = 0;
-            $this->eachBulkDownloadRow($table, $ids, ['file_name', 'file_content_pdf'], function (array $row) use ($zip, $filepath, &$added) {
-                $fileNameData = explode(".", $row['file_name']);
-                $entryName = $fileNameData[0] . '.pdf';
-                $zip->addFromString($entryName, $this->readBulkDownloadBlob($row['file_content_pdf']));
-                $added++;
-                if ($added % $this->bulkDownloadChunkSize === 0) {
-                    // write the batch to disk so the zip does not keep every file in memory
-                    $zip->close();
-                    $zip->open($filepath);
-                }
-            });
+            $zip->open($filepath, ZipArchive::CREATE);
+
+            foreach ($files as $file) {
+                $fileName = $file->file_name;
+                $fileNameData = explode(".", $fileName);
+                $fileName = $fileNameData[0] . '.pdf';
+
+                $zip->addFromString($fileName, $this->getFile($file->file_content_pdf));
+
+            }
             $zip->close();
 
-            try {
-                $this->sendBulkDownloadZip($filepath, $zipName);
-            } finally {
-                // delete file after download
-                $this->removeBulkDownloadWorkDir($workDir);
-            }
+            header("Pragma: public", true);
+            header("Expires: 0"); // set expiration time
+            header("Cache-Control: must-revalidate, post-check=0, pre-check=0");
+            header("Content-Type: application/force-download");
+            header("Content-Type: application/zip");
+            header("Content-Length: " . filesize($filepath));
+            header("Content-Disposition: attachment; filename=" . $zipName);
+            readfile($filepath);
+
+            // delete file after download
+            unlink($filepath);
             exit();
         } else {
             $event->stopPropagation();
