@@ -688,7 +688,7 @@ class InstitutionClassesTable extends ControllerActionTable
         return $ClassStudents->find()
             ->select([$ClassStudents->aliasField('student_id')])
             ->innerJoinWith('Users', function ($q) {
-                return $q->where(['Users.status !=' => 1]); //POCOR-9953: same rule as the Edit filter
+                return $q->where(['Users.status NOT IN' => [1, 2]]); //POCOR-9953/POCOR-9973: same rule as the Edit filter
             })
             ->where([
                 $ClassStudents->aliasField('institution_class_id') => $classId,
@@ -1045,7 +1045,7 @@ class InstitutionClassesTable extends ControllerActionTable
                             return $q;
                         }
                         return $q->where(['OR' => [
-                            'Users.status' => 1,
+                            'Users.status IN' => [1, 2], //POCOR-9973: Active + Locked
                             'ClassStudents.academic_period_id NOT IN' => $currentPeriodIds,
                         ]]);
                     }
@@ -1333,7 +1333,7 @@ class InstitutionClassesTable extends ControllerActionTable
         // Display only - the class rows themselves are not touched.
         if ($entity->has('academic_period') && (int)$entity->academic_period->current === 1) {
             foreach ($entity->class_students as $key => $value) {
-                if (!empty($value->user) && (int)$value->user->status !== 1) {
+                if (!empty($value->user) && !in_array((int)$value->user->status, [1, 2], true)) { //POCOR-9973: keep Locked
                     unset($entity->class_students[$key]);
                 }
             }
@@ -1924,7 +1924,7 @@ class InstitutionClassesTable extends ControllerActionTable
                 $students->aliasField('student_status_id') => $enrolled,
                 $students->aliasField('education_grade_id') . ' IN' => $classGrades,
                 $students->aliasField('academic_period_id')  => $academicPeriodId,
-                'Users.status' => 1, //POCOR-9953: inactive (e.g. merged) accounts cannot be assigned to a class
+                'Users.status IN' => [1, 2], //POCOR-9953/POCOR-9973: Locked students can still be assigned; inactive (e.g. merged) accounts cannot be assigned to a class
                 'ClassStudents.id IS NULL' //dont have class assigned
             ])
             ->order([
