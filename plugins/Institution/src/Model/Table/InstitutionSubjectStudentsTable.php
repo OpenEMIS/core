@@ -68,6 +68,11 @@ class InstitutionSubjectStudentsTable extends AppTable
     {
         // saving of new subject students is handled by institutionClassStudentsAfterSave
         if (!$student->isNew()) {
+            //POCOR-9977: same rule as the class row - leave the subject rows of the CURRENT
+            // enrolment alone when an older enrolment in the same grade and period is saved.
+            if (TableRegistry::getTableLocator()->get('Institution.InstitutionClassStudents')->hasOtherCurrentEnrolment($student)) {
+                return;
+            }
             // to update student status in subject if student status in school has been changed
             $subjectStudents = $this->find()
                 ->where([
