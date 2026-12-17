@@ -128,6 +128,12 @@ class InstitutionClassStudentsTable extends AppTable
                 }
             }
         } else {
+            //POCOR-9977: a non-current enrolment (e.g. the old PROMOTED one after a same-grade,
+            // same-period promotion) must not overwrite the class row of the CURRENT enrolment
+            // in the same institution, period and grade.
+            if ($this->hasOtherCurrentEnrolment($student)) {
+                return;
+            }
             // to update student status in class if student status in school has been changed
             $classStudent = $this->find()
                 ->matching('InstitutionClasses')
@@ -167,6 +173,33 @@ class InstitutionClassStudentsTable extends AppTable
             }
         }
     }
+
+    //POCOR-9977 --start
+    /**
+     * True when $student (an institution_students record) is not CURRENT and the same student
+     * has another CURRENT enrolment in the same institution, academic period and grade. Class
+     * and subject rows are keyed without the enrolment, so they belong to that CURRENT one.
+     */
+    public function hasOtherCurrentEnrolment($student): bool
+    {
+        $currentStatusId = $this->StudentStatuses->getIdByCode('CURRENT');
+        if (empty($student->student_status_id) || $student->student_status_id == $currentStatusId) {
+            return false;
+        }
+        $InstitutionStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionStudents');
+        $conditions = [
+            $InstitutionStudents->aliasField('student_id') => $student->student_id,
+            $InstitutionStudents->aliasField('institution_id') => $student->institution_id,
+            $InstitutionStudents->aliasField('academic_period_id') => $student->academic_period_id,
+            $InstitutionStudents->aliasField('education_grade_id') => $student->education_grade_id,
+            $InstitutionStudents->aliasField('student_status_id') => $currentStatusId,
+        ];
+        if (!empty($student->id)) {
+            $conditions[$InstitutionStudents->aliasField('id') . ' <>'] = $student->id;
+        }
+        return $InstitutionStudents->exists($conditions);
+    }
+    //POCOR-9977 --end
 
     public function onExcelBeforeGenerate(EventInterface $event, ArrayObject $settings)
     {
