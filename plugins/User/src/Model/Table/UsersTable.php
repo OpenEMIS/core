@@ -303,7 +303,7 @@ class UsersTable extends AppTable
                 'InstitutionStudents.education_grade_id IN ' => $educationGradeIds,
                 'InstitutionStudents.student_status_id' => $enrolledStatus,
                 'InstitutionStudents.academic_period_id' => $academicPeriodId,
-                $this->aliasField('status') => 1, //POCOR-9953: inactive (e.g. merged) accounts cannot be assigned to a class
+                $this->aliasField('status') . ' IN' => [1, 2], //POCOR-9953/POCOR-9973: Locked students can still be assigned; inactive (e.g. merged) accounts cannot be assigned to a class
                 'InstitutionClassStudents.id IS NULL'
             ])
             ->select([

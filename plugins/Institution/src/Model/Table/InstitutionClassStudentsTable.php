@@ -662,7 +662,7 @@ class InstitutionClassStudentsTable extends AppTable
      * Class in the CURRENT academic period - aligned with Institutions > Students
      * and the dashboard (POCOR-9410 / POCOR-9845). A student counts when ALL hold:
      *  - the class row is CURRENT (Enrolled),
-     *  - the user account is active (security_users.status = 1),
+     *  - the user account is active or locked (security_users.status IN (1, 2), POCOR-9973),
      *  - the student holds a CURRENT enrolment in institution_students for the
      *    same institution, academic period and grade as the class row.
      *
@@ -719,7 +719,7 @@ class InstitutionClassStudentsTable extends AppTable
                 $InstitutionStudents->aliasField('education_grade_id') . ' = ' . $this->aliasField('education_grade_id'),
             ]);
 
-        $userConditions = [$this->Users->aliasField('status') => 1];
+        $userConditions = [$this->Users->aliasField('status') . ' IN' => [1, 2]]; //POCOR-9973: Active + Locked
         if ($genderId !== null) {
             $userConditions[$this->Users->aliasField('gender_id')] = $genderId;
         }

@@ -1147,8 +1147,9 @@ class StaffTable extends ControllerActionTable
         $query->contain(['Positions']);
 
         //POCOR-9410 -- Only fetch ACTIVE users from security_users
+        //POCOR-9973: Locked (2) staff are still employed - only Inactive (0) is hidden
         $query->where([
-            $this->Users->aliasField('status') => 1
+            $this->Users->aliasField('status') . ' IN' => [1, 2]
         ]);
 
 
