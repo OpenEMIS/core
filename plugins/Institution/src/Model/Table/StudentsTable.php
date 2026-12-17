@@ -1506,8 +1506,9 @@ class StudentsTable extends ControllerActionTable
         $query->contain(['EducationGrades']);
 
         //POCOR-9410 -- Only fetch ACTIVE users from security_users
+        //POCOR-9973: Locked (2) students are still enrolled - only Inactive (0) is hidden
         $query->where([
-            $this->Users->aliasField('status') => 1
+            $this->Users->aliasField('status') . ' IN' => [1, 2]
         ]);
 
         // Student Statuses
@@ -2455,7 +2456,7 @@ class StudentsTable extends ControllerActionTable
                     FROM security_users u
                     INNER JOIN  institution_students s ON s.student_id = u.id
                     WHERE  s.institution_id = " . $institutionId . " AND academic_period_id = " . $academicPeriod . "
-                    AND u.status = 1
+                    AND u.status IN (1, 2) -- POCOR-9973: Active + Locked
                     GROUP BY  age ORDER BY age";
 
         $ageCounts = $connection->execute($sql)->fetchAll('assoc');
@@ -2547,7 +2548,7 @@ class StudentsTable extends ControllerActionTable
                     $queryCondition = array_merge([
                         'Genders.id' => $genderId,
                         'AcademicPeriods.id' => $periodId,
-                        $this->Users->aliasField('status') => 1
+                        $this->Users->aliasField('status') . ' IN' => [1, 2] //POCOR-9973: Active + Locked
                     ], $_conditions);
 
                     $studentsByYear = $this
@@ -2607,7 +2608,7 @@ class StudentsTable extends ControllerActionTable
             // POCOR-9845: exclude inactive (status=0) users, matching the Students
             // listing and getNumberOfStudentsByYear() - client-confirmed dashboards
             // should agree with the listing, not the other way around.
-            $this->Users->aliasField('status') => 1
+            $this->Users->aliasField('status') . ' IN' => [1, 2] //POCOR-9973: Active + Locked
         ];
         $studentsByGradeConditions = array_merge($studentsByGradeConditions, $_conditions);
         $query = $this->find();
@@ -2704,7 +2705,7 @@ class StudentsTable extends ControllerActionTable
             // POCOR-9845: exclude inactive (status=0) users, matching the Students
             // listing and getNumberOfStudentsByYear() - client-confirmed dashboards
             // should agree with the listing, not the other way around.
-            $this->Users->aliasField('status') => 1
+            $this->Users->aliasField('status') . ' IN' => [1, 2] //POCOR-9973: Active + Locked
         ];
         $studentsByGradeConditions = array_merge($studentsByGradeConditions, $_conditions);
         $query = $this->find();

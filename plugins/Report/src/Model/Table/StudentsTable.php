@@ -956,7 +956,7 @@ class StudentsTable extends AppTable
         }
         // POCOR-9845: exclude inactive (status=0) users, matching the Students
         // listing and the dashboard student-count charts.
-        $conditions[$this->aliasField('status')] = 1;
+        $conditions[$this->aliasField('status') . ' IN'] = [1, 2]; //POCOR-9973: Active + Locked
         $query->join([
             'InstitutionStudent' => [
                 'type' => 'inner',
