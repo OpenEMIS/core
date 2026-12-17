@@ -10,6 +10,7 @@ use Cake\ORM\ResultSet;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
 use Cake\Validation\Validator;
+use Cake\Log\Log;
 use App\Model\Traits\MessagesTrait;
 
 use App\Model\Table\ControllerActionTable;
@@ -442,117 +443,355 @@ class TransitionTable extends ControllerActionTable
 
     public function editAfterSave(EventInterface $event, Entity $entity, ArrayObject $requestData, ArrayObject $options)
     {
-        if (!$entity->isNew()) {
-            $InstitutionStudents = TableRegistry::getTableLocator()->get('Institution.Students');
-            $AcademicPeriod = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
-            $EducationGrades = TableRegistry::getTableLocator()->get('Education.EducationGrades');
-            $EducationProgrammes = TableRegistry::getTableLocator()->get('Education.EducationProgrammes');
-
-            $AcademicPeriodsId = $requestData['Transition']['academic_period_id'];
-            $InstitutionId = $requestData['Transition']['institution_id'];
-            $EducationProgrammeId = $requestData['Transition']['education_programme_id'];
-            $EducationGradeId = $requestData['Transition']['education_grade_id'];
-            $StudentId = $requestData['Transition']['student_id'];
-            $startDate =  date("Y-m-d", strtotime($requestData['Transition']['start_date']));
-            $endDate = date("Y-m-d", strtotime($requestData['Transition']['end_date']));
-            $previousYearId = $AcademicPeriod->find()->where(['id' => $AcademicPeriodsId-1])->first()->id;
-            //POCOR-8788 START
-            if(empty($previousYearId)) {
-                $previousYearId = $AcademicPeriod->find()
-                    ->select(['id'])
-                    ->where(['id <' => $AcademicPeriodsId])
-                    ->order(['id' => 'DESC'])
-                    ->limit(1)
-                    ->first()->id;
-            }
-            //POCOR-8788 END
-            //set student status "Transferred"                    
-            $transferStatus = $InstitutionStudents->find()
-                            ->select([
-                                $InstitutionStudents->aliasField('id'),
-                                $EducationGrades->aliasField('id'),
-                                $EducationProgrammes->aliasField('id'),
-                                $EducationGrades->aliasField('order')
-                            ])
-                            ->leftJoin([$EducationGrades->getAlias() => $EducationGrades->getTable()], [
-                                $EducationGrades->aliasField('id = ') . $InstitutionStudents->aliasField('education_grade_id')
-                            ])
-                            ->leftJoin([$EducationProgrammes->getAlias() => $EducationProgrammes->getTable()], [
-                                $EducationProgrammes->aliasField('id = ') . $EducationGrades->aliasField('education_programme_id')
-                            ])
-                            ->where([
-                                $InstitutionStudents->aliasField('student_id') => $StudentId, 
-                                $InstitutionStudents->aliasField('academic_period_id') => $previousYearId, 
-                                $InstitutionStudents->aliasField('institution_id') => $InstitutionId
-                            ])
-                            ->first();
-            $currentOrder = $EducationGrades->find()
-                            ->where([$EducationGrades->aliasField('id') => $EducationGradeId])
-                            ->first()->order;
-
-            //Transferred
-            if(!empty($transferStatus)) {
-                $previousEducationGrades = $transferStatus['EducationGrades']['id'];
-                $previousEducationProgrammes = $transferStatus['EducationProgrammes']['id'];
-                $previousOrder = $transferStatus['EducationGrades']['order'];
-                
-                if ($previousEducationGrades != $EducationGradeId && $previousEducationProgrammes != $EducationProgrammeId) {
-                        $query = $InstitutionStudents->query();
-                        $query->update()->set(['student_status_id' => 3])
-                                ->where([
-                                    'institution_id' => $InstitutionId,
-                                    'student_id' => $StudentId,
-                                    'academic_period_id' => $previousYearId,
-                                    'id' => $transferStatus->id
-                                ])->execute();
-                } 
-                //Repeated
-                elseif ($previousEducationProgrammes == $EducationProgrammeId && $previousEducationGrades != $EducationGradeId && $previousOrder > $currentOrder) {
-                    $query = $InstitutionStudents->query();
-                    $query->update()->set(['student_status_id' => 8])
-                            ->where([
-                                'institution_id' => $InstitutionId,
-                                'student_id' => $StudentId,
-                                'academic_period_id' => $previousYearId,
-                                'id' => $transferStatus->id
-                            ])->execute();
-                } 
-                //new Repeated status condition
-                elseif ($previousEducationProgrammes == $EducationProgrammeId && $previousEducationGrades == $EducationGradeId && $previousOrder == $currentOrder) {
-                    $query = $InstitutionStudents->query();
-                    $query->update()->set(['student_status_id' => 8])
-                            ->where([
-                                'institution_id' => $InstitutionId,
-                                'student_id' => $StudentId,
-                                'academic_period_id' => $previousYearId,
-                                'id' => $transferStatus->id
-                            ])->execute();
-                } 
-                //Promoted
-                elseif ($previousEducationProgrammes == $EducationProgrammeId && $previousEducationGrades != $EducationGradeId && $previousOrder < $currentOrder) {
-                    $query = $InstitutionStudents->query();
-                    $query->update()->set(['student_status_id' => 7])
-                            ->where([
-                                'institution_id' => $InstitutionId,
-                                'student_id' => $StudentId,
-                                'academic_period_id' => $previousYearId,
-                                'id' => $transferStatus->id
-                            ])->execute();
-
-                } elseif ($previousEducationProgrammes == $EducationProgrammeId && $previousEducationGrades != $EducationGradeId) {
-                    $query = $InstitutionStudents->query();
-                    $query->update()->set(['student_status_id' => 7])
-                            ->where([
-                                'institution_id' => $InstitutionId,
-                                'student_id' => $StudentId,
-                                'academic_period_id' => $previousYearId,
-                                'id' => $transferStatus->id
-                            ])->execute();
-
-                } else {
-                    //do nothing
-                }
-            }
+        // POCOR-9972: editAfterSave also runs when the save failed - only act on a saved record
+        if ($entity->isNew() || !empty($entity->getErrors())) {
+            return;
         }
+
+        $classChanges = ['removed' => [], 'moved' => []];
+        try {
+            $this->getConnection()->transactional(function () use ($entity, &$classChanges) {
+                $classChanges = $this->syncClassAndSubjectGrade($entity);
+                $this->updatePreviousYearStatus($entity);
+            });
+        } catch (\Exception $e) {
+            // the enrolment itself is already saved - report instead of an error page
+            Log::write('error', 'POCOR-9972 Transition class/subject sync failed for institution_students '
+                . $entity->id . ': ' . $e->getMessage());
+            if (isset($this->Alert)) {
+                $this->Alert->error(__('The class and subject records of the student could not be updated to the new grade. Please check them in the class.'), ['type' => 'text']);
+            }
+            return;
+        }
+
+        // code review: messages only once the changes are committed
+        $this->alertClassChanges($classChanges);
+    }
+
+    private function alertClassChanges(array $classChanges): void
+    {
+        if (!isset($this->Alert)) {
+            return;
+        }
+        if (!empty($classChanges['removed'])) {
+            $this->Alert->warning(
+                __('The student has been removed from the class') . ' ' . implode(', ', $classChanges['removed']) . ' '
+                . __('and its subjects because the class could not keep the student under the new grade. Please assign the student to a class.'),
+                ['type' => 'text']
+            );
+        }
+        if (!empty($classChanges['moved'])) {
+            // only auto-allocated subjects are added on a class assignment
+            $this->Alert->info(
+                __('The student has been moved to the new grade in the class') . ' ' . implode(', ', $classChanges['moved']) . ' '
+                . __('with its auto-allocated subjects. Please assign any optional subjects of the new grade.'),
+                ['type' => 'text']
+            );
+        }
+    }
+
+    /**
+     * POCOR-9972: this screen saves institution_students under its own alias (Transition), so
+     * the Model.Students.afterSave listeners that keep the class and subject records in step
+     * never run, and the student stayed in the class and subjects under the old grade.
+     *
+     * Every current class record of the student in this institution and academic period with
+     * another grade than the enrolment now follows the enrolment:
+     * - the class offers the new grade: the student stays in the class under the new grade and
+     *   gets the class's subjects of that grade (auto-allocated ones, as on any class
+     *   assignment);
+     * - otherwise the student is removed from the class and its subjects, with a message that
+     *   they need assigning to a class.
+     * Current subject records of another grade are removed. Assessment results are kept.
+     * Checking against the enrolment grade (not only "the grade changed in this save") also
+     * repairs records left wrong by earlier transitions: saving the Transition page again
+     * fixes them.
+     */
+    private function syncClassAndSubjectGrade(Entity $entity): array
+    {
+        $ClassStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionClassStudents');
+        $SubjectStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents');
+        $ClassGrades = TableRegistry::getTableLocator()->get('Institution.InstitutionClassGrades');
+        $currentStatusId = $this->StudentStatuses->getIdByCode('CURRENT');
+        $gradeId = (int)$entity->education_grade_id;
+        $changes = ['removed' => [], 'moved' => []];
+
+        // records of a grade the student is also enrolled in here (another current enrolment
+        // in the same institution and year) belong to that enrolment - leave them
+        $keepGradeIds = $this->find()
+            ->select(['education_grade_id'])
+            ->where([
+                $this->aliasField('student_id') => $entity->student_id,
+                $this->aliasField('institution_id') => $entity->institution_id,
+                $this->aliasField('academic_period_id') => $entity->academic_period_id,
+                $this->aliasField('student_status_id') => $currentStatusId,
+                $this->aliasField('id') . ' <>' => $entity->id,
+            ])
+            ->enableHydration(false)
+            ->all()
+            ->extract('education_grade_id')
+            ->toList();
+        $keepGradeIds[] = $gradeId;
+
+        $classRows = $ClassStudents->find()
+            ->contain(['InstitutionClasses'])
+            ->where([
+                $ClassStudents->aliasField('student_id') => $entity->student_id,
+                $ClassStudents->aliasField('institution_id') => $entity->institution_id,
+                $ClassStudents->aliasField('academic_period_id') => $entity->academic_period_id,
+                $ClassStudents->aliasField('student_status_id') => $currentStatusId,
+                $ClassStudents->aliasField('education_grade_id') . ' NOT IN' => $keepGradeIds,
+            ])
+            ->all();
+
+        $subjectWhere = [
+            $SubjectStudents->aliasField('student_id') => $entity->student_id,
+            $SubjectStudents->aliasField('institution_id') => $entity->institution_id,
+            $SubjectStudents->aliasField('academic_period_id') => $entity->academic_period_id,
+            $SubjectStudents->aliasField('student_status_id') => $currentStatusId,
+        ];
+
+        foreach ($classRows as $classRow) {
+            $classId = $classRow->institution_class_id;
+            $className = $classRow->has('institution_class') ? $classRow->institution_class->name : $classId;
+
+            // the student's subjects in this class (deleted one by one: afterDelete updates
+            // the subject's student counts)
+            $classSubjects = $SubjectStudents->find()
+                ->where($subjectWhere + [$SubjectStudents->aliasField('institution_class_id') => $classId])
+                ->all();
+            foreach ($classSubjects as $subjectRow) {
+                $SubjectStudents->delete($subjectRow);
+            }
+
+            // afterDelete updates the class's student counts
+            $ClassStudents->delete($classRow);
+
+            $classOffersGrade = $ClassGrades->exists([
+                $ClassGrades->aliasField('institution_class_id') => $classId,
+                $ClassGrades->aliasField('education_grade_id') => $gradeId,
+            ]);
+            if (!$classOffersGrade) {
+                $changes['removed'][] = $className;
+                continue;
+            }
+
+            // code review: a record of the student under the new grade in this class already
+            // exists (the class primary key is student + class + grade)
+            $existing = $ClassStudents->find()
+                ->select(['student_status_id'])
+                ->where([
+                    $ClassStudents->aliasField('student_id') => $entity->student_id,
+                    $ClassStudents->aliasField('institution_class_id') => $classId,
+                    $ClassStudents->aliasField('education_grade_id') => $gradeId,
+                ])
+                ->first();
+            if (!empty($existing)) {
+                if ($existing->student_status_id != $currentStatusId) {
+                    // a historical (e.g. Withdrawn) record - kept as history, never deleted;
+                    // it blocks a new record, so the student has to be assigned again
+                    $changes['removed'][] = $className;
+                }
+                // otherwise the student is already in the class under the new grade
+                continue;
+            }
+
+            // a new class record: InstitutionSubjectStudents adds the class's auto-allocated
+            // subjects of the new grade, and the class counts are updated
+            $ClassStudents->autoInsertClassStudent([
+                'student_id' => $entity->student_id,
+                'education_grade_id' => $gradeId,
+                'institution_class_id' => $classId,
+                'student_status_id' => $classRow->student_status_id,
+                'institution_id' => $entity->institution_id,
+                'academic_period_id' => $entity->academic_period_id,
+                'next_institution_class_id' => $classRow->next_institution_class_id,
+            ]);
+            // autoInsertClassStudent() does not return the save result - if the record was
+            // not saved the student is out of the class, so say so
+            $reAdded = $ClassStudents->exists([
+                $ClassStudents->aliasField('student_id') => $entity->student_id,
+                $ClassStudents->aliasField('institution_class_id') => $classId,
+                $ClassStudents->aliasField('education_grade_id') => $gradeId,
+            ]);
+            $changes[$reAdded ? 'moved' : 'removed'][] = $className;
+        }
+
+        // subjects of another grade left outside a class record
+        $otherGradeSubjects = $SubjectStudents->find()
+            ->where($subjectWhere + [$SubjectStudents->aliasField('education_grade_id') . ' NOT IN' => $keepGradeIds])
+            ->all();
+        foreach ($otherGradeSubjects as $subjectRow) {
+            $SubjectStudents->delete($subjectRow);
+        }
+
+        return $changes;
+    }
+
+    /**
+     * Status of the student's enrolment in this institution in the previous academic year:
+     * Repeated for the same grade (or a lower one), Promoted for a higher grade of the same
+     * programme, Transferred for another programme.
+     *
+     * POCOR-9972: each academic year has its own copy of the education structure (e.g. Primary
+     * Grade 1 is grade 558 in 2025-2026 and 669 in 2026-2027), so the programme and grade ids of
+     * two years never match and every transition fell into "Transferred". Compare the codes
+     * instead. The previous year was also found as id - 1, which assumes consecutive ids.
+     */
+    private function updatePreviousYearStatus(Entity $entity): void
+    {
+        $InstitutionStudents = TableRegistry::getTableLocator()->get('Institution.Students');
+        $EducationGrades = TableRegistry::getTableLocator()->get('Education.EducationGrades');
+
+        $previousYearId = $this->getPreviousAcademicPeriodId($entity->academic_period_id);
+        if (empty($previousYearId)) {
+            return;
+        }
+
+        $previous = $InstitutionStudents->find()
+            ->select([
+                'id' => $InstitutionStudents->aliasField('id'),
+                'student_status_id' => $InstitutionStudents->aliasField('student_status_id'),
+                'start_date' => $InstitutionStudents->aliasField('start_date'),
+                'grade_code' => 'EducationGrades.code',
+                'grade_name' => 'EducationGrades.name',
+                'grade_order' => 'EducationGrades.order',
+                'programme_code' => 'EducationProgrammes.code',
+                'programme_name' => 'EducationProgrammes.name',
+                'same_grade_promotion' => 'EducationProgrammes.same_grade_promotion',
+            ])
+            ->innerJoin(['EducationGrades' => 'education_grades'], [
+                'EducationGrades.id = ' . $InstitutionStudents->aliasField('education_grade_id')
+            ])
+            ->innerJoin(['EducationProgrammes' => 'education_programmes'], [
+                'EducationProgrammes.id = EducationGrades.education_programme_id'
+            ])
+            ->where([
+                $InstitutionStudents->aliasField('student_id') => $entity->student_id,
+                $InstitutionStudents->aliasField('academic_period_id') => $previousYearId,
+                $InstitutionStudents->aliasField('institution_id') => $entity->institution_id,
+            ])
+            ->order([$InstitutionStudents->aliasField('start_date') => 'DESC'])
+            ->enableHydration(false)
+            ->first();
+
+        $current = $EducationGrades->find()
+            ->select([
+                'grade_code' => $EducationGrades->aliasField('code'),
+                'grade_name' => $EducationGrades->aliasField('name'),
+                'grade_order' => $EducationGrades->aliasField('order'),
+                'programme_code' => 'EducationProgrammes.code',
+                'programme_name' => 'EducationProgrammes.name',
+                'same_grade_promotion' => 'EducationProgrammes.same_grade_promotion',
+            ])
+            ->innerJoin(['EducationProgrammes' => 'education_programmes'], [
+                'EducationProgrammes.id = ' . $EducationGrades->aliasField('education_programme_id')
+            ])
+            ->where([$EducationGrades->aliasField('id') => $entity->education_grade_id])
+            ->enableHydration(false)
+            ->first();
+
+        if (empty($previous) || empty($current)) {
+            return;
+        }
+
+        // code review: a real transfer out of this institution last year - the student was
+        // enrolled at another institution, starting after this enrolment started. A transfer
+        // INTO this institution (the other enrolment started before) is not one.
+        $transferredOut = $InstitutionStudents->exists([
+            $InstitutionStudents->aliasField('student_id') => $entity->student_id,
+            $InstitutionStudents->aliasField('academic_period_id') => $previousYearId,
+            $InstitutionStudents->aliasField('institution_id') . ' <>' => $entity->institution_id,
+            $InstitutionStudents->aliasField('start_date') . ' >' => $previous['start_date'],
+        ]);
+
+        $statusCode = self::previousYearStatusCode(
+            $this->StudentStatuses->get($previous['student_status_id'])->code,
+            $previous,
+            $current,
+            $transferredOut,
+            // POCOR-4746: Student Promotion reads the flag from the from-grade's programme
+            // (last year's) - honour it when set on either year's programme
+            !empty($previous['same_grade_promotion']) || !empty($current['same_grade_promotion'])
+        );
+        if ($statusCode === null) {
+            return;
+        }
+
+        $InstitutionStudents->updateAll(
+            ['student_status_id' => $this->StudentStatuses->getIdByCode($statusCode)],
+            ['id' => $previous['id']]
+        );
+    }
+
+    /**
+     * POCOR-9972: the status code the previous year's enrolment should get, or null to leave it.
+     * Only a status a grade change decides is overwritten: Promoted, Repeated, or a Transferred
+     * that is not a real transfer out of the institution (code review: e.g. the student left
+     * mid-year and came back - that transfer stays). Enrolled, Withdrawn, Graduated and any other
+     * status are left as they are.
+     *
+     * @param string $previousStatusCode student_statuses.code of the previous year's enrolment
+     * @param array $previous grade_code, grade_name, grade_order, programme_code, programme_name
+     * @param array $current the same keys for the grade of the current enrolment
+     * @param bool $transferredOut the student moved to another institution during that year
+     * @param bool $sameGradePromotion the programme promotes into the same-named grade
+     *   (education_programmes.same_grade_promotion = 1)
+     */
+    public static function previousYearStatusCode(string $previousStatusCode, array $previous, array $current, bool $transferredOut, bool $sameGradePromotion = false): ?string
+    {
+        if (!in_array($previousStatusCode, ['PROMOTED', 'REPEATED', 'TRANSFERRED'])) {
+            return null;
+        }
+        if ($previousStatusCode === 'TRANSFERRED' && $transferredOut) {
+            return null;
+        }
+
+        $sameProgramme = self::educationKey($previous, 'programme') === self::educationKey($current, 'programme');
+        if (!$sameProgramme) {
+            return 'TRANSFERRED';
+        }
+        $sameGrade = self::educationKey($previous, 'grade') === self::educationKey($current, 'grade');
+        // code review: with same-grade promotion (POCOR-4746) Student Promotion sets Promoted and
+        // moves the student into the same-named grade - that is a promotion, not a repeat
+        if ($sameGrade && $sameGradePromotion && $previousStatusCode === 'PROMOTED') {
+            return null;
+        }
+        if ($sameGrade || $current['grade_order'] < $previous['grade_order']) {
+            return 'REPEATED';
+        }
+        return 'PROMOTED';
+    }
+
+    // POCOR-9972: what identifies a programme / grade across academic years - its code, or its
+    // name when it has no code
+    private static function educationKey(array $row, string $type): string
+    {
+        $code = trim((string)$row[$type . '_code']);
+        return strtolower($code !== '' ? $code : trim((string)$row[$type . '_name']));
+    }
+
+    // POCOR-9972: the academic period of the same level that starts right before this one
+    private function getPreviousAcademicPeriodId($academicPeriodId)
+    {
+        $AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
+        $current = $AcademicPeriods->find()
+            ->select(['start_date', 'academic_period_level_id'])
+            ->where([$AcademicPeriods->aliasField('id') => $academicPeriodId])
+            ->first();
+        if (empty($current) || empty($current->start_date)) {
+            return null;
+        }
+
+        $previous = $AcademicPeriods->find()
+            ->select(['id'])
+            ->where([
+                $AcademicPeriods->aliasField('academic_period_level_id') => $current->academic_period_level_id,
+                $AcademicPeriods->aliasField('start_date') . ' <' => $current->start_date,
+            ])
+            ->order([$AcademicPeriods->aliasField('start_date') => 'DESC'])
+            ->first();
+
+        return !empty($previous) ? $previous->id : null;
     }
 }
