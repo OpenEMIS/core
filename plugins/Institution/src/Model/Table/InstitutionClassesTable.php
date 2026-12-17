@@ -618,9 +618,19 @@ class InstitutionClassesTable extends ControllerActionTable
         $ClassStudents = $this->ClassStudents;
         $SubjectStudents = TableRegistry::get('Institution.InstitutionSubjectStudents');
         $newStudents = [];
+        $currentStatusId = $ClassStudents->StudentStatuses->getIdByCode('CURRENT'); //POCOR-9977
 
         foreach ((array)$entity->classStudents as $encoded) { //POCOR-9953: may be empty now
             $student = json_decode($this->urlsafeB64Decode($encoded), true);
+            //POCOR-9977: a student can be posted twice - her old PROMOTED row under "Assigned"
+            // and the CURRENT entry picked from "Unassigned". Keep the CURRENT one whatever the
+            // grid order; otherwise the last one wins, as before.
+            $previous = $newStudents[$student['student_id']] ?? null;
+            if ($previous !== null
+                && ($previous['student_status_id'] ?? null) == $currentStatusId
+                && ($student['student_status_id'] ?? null) != $currentStatusId) {
+                continue;
+            }
             $newStudents[$student['student_id']] = $student;
         }
 
