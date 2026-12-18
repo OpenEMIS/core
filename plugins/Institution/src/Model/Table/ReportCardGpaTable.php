@@ -84,6 +84,7 @@ class ReportCardGpaTable extends ControllerActionTable
                 ];
 
            // $buttons['view']['url'] = $url;
+            $buttons = $this->addGpaTermToViewUrl($buttons, $entity); // POCOR-9980
         }
         $gpa_id = intval($this->request->getQuery('gpa_name'));
         if($gpa_id < 1){
@@ -500,10 +501,61 @@ class ReportCardGpaTable extends ControllerActionTable
         $this->field('institution_class_id', ['visible' => false]);
         $this->field('student_status_id', ['visible' => false]);
         $this->field('next_institution_class_id', ['visible' => false]);
+        $this->field('gpa_name', ['visible' => true]); // POCOR-9980: which term the GPA is for
         $this->field('gpa', ['visible' => true]);
         $this->field('openemis_no', ['sort' => ['field' => 'Users.openemis_no']]);
         $this->field('student_name');
-        $this->setFieldOrder(['academic_period_id', 'institution_class', 'openemis_no', 'student_name', 'gpa']);
+        $this->setFieldOrder(['academic_period_id', 'institution_class', 'openemis_no', 'student_name', 'gpa_name', 'gpa']);
+    }
+
+    /**
+     * POCOR-9980: the list has one row per student per GPA term, but the View link only carries the
+     * class-student row. Pass the clicked row's term so the details page shows that term.
+     */
+    private function addGpaTermToViewUrl(array $buttons, Entity $entity): array
+    {
+        if (!empty($entity->education_grades_gpa_id) && $entity->education_grades_gpa_id > 0) {
+            $query = $buttons['view']['url']['?'] ?? [];
+            $query['gpa_id'] = (int)$entity->education_grades_gpa_id;
+            $buttons['view']['url']['?'] = $query;
+        }
+        return $buttons;
+    }
+
+    /**
+     * POCOR-9980: the view record is the class-student row, which has no GPA term
+     * (education_grades_gpa_id is only added by the index query), so the GPA showed blank.
+     * Use the term passed in the request when there is one, otherwise the student's latest
+     * GPA term for this school, grade and academic period.
+     */
+    public function viewAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
+    {
+        if (!empty($entity->education_grades_gpa_id) && $entity->education_grades_gpa_id != -1) {
+            return;
+        }
+        $gpaId = intval($this->request->getQuery('gpa_id') ?? $this->request->getQuery('gpa_name'));
+        if ($gpaId < 1) {
+            $gpaId = intval($this->getQueryString('gpa_id'));
+        }
+        if ($gpaId < 1) {
+            $StudentsGpa = self::getDynamicTableInstance('Institution.InstitutionStudentsGpa');
+            $GpaSystems = self::getDynamicTableInstance('Gpa.GpaSystem');
+            $latest = $StudentsGpa->find()
+                ->select([$StudentsGpa->aliasField('education_grades_gpa_id')])
+                ->innerJoin([$GpaSystems->getAlias() => $GpaSystems->getTable()], [
+                    $GpaSystems->aliasField('id = ') . $StudentsGpa->aliasField('education_grades_gpa_id'),
+                ])
+                ->where([
+                    $StudentsGpa->aliasField('student_id') => $entity->student_id,
+                    $StudentsGpa->aliasField('institution_id') => $entity->institution_id,
+                    $StudentsGpa->aliasField('academic_period_id') => $entity->academic_period_id,
+                    $StudentsGpa->aliasField('education_grade_id') => $entity->education_grade_id,
+                ])
+                ->orderDesc($GpaSystems->aliasField('start_date'))
+                ->first();
+            $gpaId = $latest ? (int)$latest->education_grades_gpa_id : -1;
+        }
+        $entity->education_grades_gpa_id = $gpaId;
     }
 
     public function onGetOpenemisNo(EventInterface $event, Entity $entity)
@@ -894,7 +946,7 @@ class ReportCardGpaTable extends ControllerActionTable
             $query = $query->where([$studentsGpa->aliasField('education_grades_gpa_id') => -1]);
         } //POCOR-9038
         $findGpa = $query->first();
-        if (is_numeric($findGpa->gpa)) {
+        if ($findGpa !== null && is_numeric($findGpa->gpa)) { // POCOR-9980: no GPA row -> blank, not a PHP warning
             return number_format((float)$findGpa->gpa, 2);
         }
         return '';
@@ -1097,6 +1149,25 @@ class ReportCardGpaTable extends ControllerActionTable
     ): float {
         $connection = ConnectionManager::get('default');
 
+        /* POCOR-9980: for each subject + assessment period, use this school's mark when it has one.
+           A mark from another school (e.g. the school the student transferred out of) is used only
+           when this school has none for that slot. Before, the latest mark from ANY school won, so a
+           later mark saved under the old school replaced this school's mark. A row of this school
+           holding only a grading option (marks NULL) is not a mark: it is not used and does not
+           block the other school's mark. */
+        $ownSchoolMarkFirst = "((assessment_item_results.institution_id = $institutionId
+                AND assessment_item_results.marks IS NOT NULL)
+            OR (assessment_item_results.institution_id <> $institutionId AND NOT EXISTS (
+                SELECT 1 FROM assessment_item_results own_school
+                WHERE own_school.student_id = assessment_item_results.student_id
+                    AND own_school.academic_period_id = assessment_item_results.academic_period_id
+                    AND own_school.education_grade_id = assessment_item_results.education_grade_id
+                    AND own_school.assessment_id = assessment_item_results.assessment_id
+                    AND own_school.education_subject_id = assessment_item_results.education_subject_id
+                    AND own_school.assessment_period_id = assessment_item_results.assessment_period_id
+                    AND own_school.institution_id = $institutionId
+                    AND own_school.marks IS NOT NULL)))";
+
         $sql = "
         SELECT
             IFNULL(ind_gpa.gpa_per_student, 0.00) gpa,
@@ -1238,6 +1309,7 @@ class ReportCardGpaTable extends ControllerActionTable
                         assessment_item_results
                     WHERE
                         assessment_item_results.academic_period_id = $academicPeriodId AND assessment_item_results.student_id = $studentId
+                        AND $ownSchoolMarkFirst
                     GROUP BY
                         assessment_item_results.academic_period_id,
                         assessment_item_results.education_grade_id,
@@ -1267,6 +1339,7 @@ class ReportCardGpaTable extends ControllerActionTable
             exemption_details.assessment_id = assessment_item_results.assessment_id AND exemption_details.education_subject_id = assessment_item_results.education_subject_id AND exemption_details.student_id = assessment_item_results.student_id AND exemption_details.institution_class_id = assessment_item_results.institution_classes_id AND exemption_details.education_grade_id = assessment_item_results.education_grade_id AND exemption_details.assessment_period_id = assessment_item_results.assessment_period_id
         WHERE
             assessment_item_results.academic_period_id = $academicPeriodId AND assessment_item_results.student_id = $studentId AND exemption_details.assessment_id IS NULL
+            AND $ownSchoolMarkFirst
             ) subq2
         ON
             subq2.academic_period_id = institution_subject_students.academic_period_id AND subq2.education_grade_id = institution_subject_students.education_grade_id AND subq2.student_id = institution_subject_students.student_id AND subq2.education_subject_id = institution_subject_students.education_subject_id AND subq2.academic_term = term_info.academic_term AND subq2.assessment_period_id = term_info.assessment_period_id
