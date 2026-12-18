@@ -2047,84 +2047,31 @@ class InstitutionSubjectsTable extends ControllerActionTable
      **
      ******************************************************************************************************************/
 
+    /*
+     * POCOR-9975: Male / Female / Total on Subjects all use one rule,
+     * InstitutionSubjectStudentsTable::getEnrolledCountBySubject() - the subject
+     * equivalent of the POCOR-9908 class rule. Previously these counted only rows with
+     * student_status_id = 1 (Enrolled), so past academic years - where students are
+     * Promoted / Graduated / Repeated - showed far fewer students than were taught.
+     */
     public function onGetTotalStudents(EventInterface $event, Entity $entity)
     {
-        /*POCOR-6463 starts*/
-        $array_data = [];
-        $subjectId = $entity->id;
-        $institutionId = $entity->institution_id;
-        $periodId = $entity->academic_period_id;
-        $institutionSubjectStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents');
-        $totalStudentCount = $institutionSubjectStudents->find()
-            ->where([
-                $institutionSubjectStudents->aliasField('institution_subject_id') => $subjectId,
-                $institutionSubjectStudents->aliasField('institution_id') => $institutionId,
-                $institutionSubjectStudents->aliasField('academic_period_id') => $periodId,
-                $institutionSubjectStudents->aliasField('student_status_id') => 1,
-            ])->group([$institutionSubjectStudents->aliasField('student_id')]) //POCOR-6768
-            ->count();
-        //echo "<pre>"; print_r($totalStudentCount); exit;
-        // foreach ($entity->subject_students as $key => $data) {
-        //     if ($data->student_status_id == 1) {
-        //         $array_data[$data->student_status_id] = ++$array_data[$data->student_status_id];
-        //     }
-        // }
-
-        //return $entity->classes[0]['total_male_students'] + $entity->classes[0]['total_female_students'];
-        return $totalStudentCount;
-        /*POCOR-6463 ends*/
+        return TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents')
+            ->getEnrolledCountBySubject($entity->id);
     }
 
-    /*POCOR-6463 starts*/
     public function onGetTotalMaleStudents(EventInterface $event, Entity $entity)
     {
-        $subjectId = $entity->id;
-        $genderId = 1; // male
-        $institutionId = $entity->institution_id;
-        $periodId = $entity->academic_period_id;
-        $institutionSubjectStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents');
-        $users = TableRegistry::getTableLocator()->get('User.Users');
-        $totalMaleStudentCount = $institutionSubjectStudents->find()
-            ->leftJoin([$users->getAlias() => $users->getTable()], [
-                $users->aliasField('id = ') . $institutionSubjectStudents->aliasField('student_id')
-            ])
-            ->where([
-                $institutionSubjectStudents->aliasField('institution_subject_id') => $subjectId,
-                $institutionSubjectStudents->aliasField('institution_id') => $institutionId,
-                $institutionSubjectStudents->aliasField('academic_period_id') => $periodId,
-                $institutionSubjectStudents->aliasField('student_status_id') => 1,
-                $users->aliasField('gender_id') => $genderId
-            ])->group([$institutionSubjectStudents->aliasField('student_id')]) //POCOR-6768
-            ->count();
-
-        return $totalMaleStudentCount;
+        return TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents')
+            ->getEnrolledCountBySubject($entity->id, 1); // male
     }
 
     public function onGetTotalFemaleStudents(EventInterface $event, Entity $entity)
     {
-        $subjectId = $entity->id;
-        $genderId = 2; // female
-        $institutionId = $entity->institution_id;
-        $periodId = $entity->academic_period_id;
-        $institutionSubjectStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents');
-        $users = TableRegistry::getTableLocator()->get('User.Users');
-        $totalFemaleStudentCount = $institutionSubjectStudents->find()
-            ->leftJoin([$users->getAlias() => $users->getTable()], [
-                $users->aliasField('id = ') . $institutionSubjectStudents->aliasField('student_id')
-            ])
-            ->where([
-                $institutionSubjectStudents->aliasField('institution_subject_id') => $subjectId,
-                $institutionSubjectStudents->aliasField('institution_id') => $institutionId,
-                $institutionSubjectStudents->aliasField('academic_period_id') => $periodId,
-                $institutionSubjectStudents->aliasField('student_status_id') => 1,
-                $users->aliasField('gender_id') => $genderId
-            ])
-            ->group([$institutionSubjectStudents->aliasField('student_id')]) //POCOR-6768
-            ->count();
-
-        return $totalFemaleStudentCount;
+        return TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents')
+            ->getEnrolledCountBySubject($entity->id, 2); // female
     }
-    /*POCOR-6463 ends*/
+
     public function onExcelGetTotalStudents(EventInterface $event, Entity $entity)
     {
         return $entity->total_male_students + $entity->total_female_students;
