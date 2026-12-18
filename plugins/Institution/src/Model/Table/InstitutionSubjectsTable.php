@@ -689,7 +689,7 @@ class InstitutionSubjectsTable extends ControllerActionTable
             $entity->subject_students = array_values(array_filter(
                 $entity->subject_students,
                 function ($student) {
-                    return empty($student->user) || (int)$student->user->status === 1;
+                    return empty($student->user) || in_array((int)$student->user->status, [1, 2], true); //POCOR-9973: Active + Locked
                 }
             ));
         }

@@ -1903,7 +1903,7 @@ SQL;
         // merged duplicate), matching the Students list (POCOR-9410). Past years unchanged.
         $AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
         if ($AcademicPeriods->exists(['id' => $academicPeriodId, 'current' => 1])) {
-            $query->where([$Users->aliasField('status') => 1]);
+            $query->where([$Users->aliasField('status') . ' IN' => [1, 2]]); //POCOR-9973: Active + Locked
         }
         //POCOR-9953 --end
 

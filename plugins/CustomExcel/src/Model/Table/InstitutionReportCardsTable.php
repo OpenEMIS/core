@@ -1119,7 +1119,7 @@ class InstitutionReportCardsTable extends AppTable
                 ->where([$InstitutionStudents->aliasField('institution_id') => $params['institution_id']])
                 ->where([$InstitutionStudents->aliasField('academic_period_id') => $params['academic_period_id']])
                 ->where([$InstitutionStudents->aliasField('student_status_id') => 1])
-                ->where(['Users.status' => 1])
+                ->where(['Users.status IN' => [1, 2]]) //POCOR-9973: Active + Locked
                 ->group($InstitutionStudents->aliasField('student_id'))
                 ->count();
             return $entity;
@@ -7009,7 +7009,7 @@ class InstitutionReportCardsTable extends AppTable
                 [$SecurityUsers->getAlias() => $SecurityUsers->getTable()],
                 [
                     $SecurityUsers->aliasField('id') . ' = InstitutionStaff.staff_id',
-                    $SecurityUsers->aliasField('status') => 1
+                    $SecurityUsers->aliasField('status') . ' IN' => [1, 2] //POCOR-9973: Active + Locked
                 ]
             )
             ->where([

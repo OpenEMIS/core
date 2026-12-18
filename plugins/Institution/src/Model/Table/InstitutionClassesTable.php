@@ -618,14 +618,25 @@ class InstitutionClassesTable extends ControllerActionTable
         $ClassStudents = $this->ClassStudents;
         $SubjectStudents = TableRegistry::get('Institution.InstitutionSubjectStudents');
         $newStudents = [];
+        $currentStatusId = $ClassStudents->StudentStatuses->getIdByCode('CURRENT'); //POCOR-9977
 
         foreach ((array)$entity->classStudents as $encoded) { //POCOR-9953: may be empty now
             $student = json_decode($this->urlsafeB64Decode($encoded), true);
+            //POCOR-9977: a student can be posted twice - her old PROMOTED row under "Assigned"
+            // and the CURRENT entry picked from "Unassigned". Keep the CURRENT one whatever the
+            // grid order; otherwise the last one wins, as before.
+            $previous = $newStudents[$student['student_id']] ?? null;
+            if ($previous !== null
+                && ($previous['student_status_id'] ?? null) == $currentStatusId
+                && ($student['student_status_id'] ?? null) != $currentStatusId) {
+                continue;
+            }
             $newStudents[$student['student_id']] = $student;
         }
 
         $existing = $ClassStudents->find()
-            ->select(['id', 'student_id', 'institution_class_id', 'education_grade_id'])
+            ->select(['id', 'student_id', 'institution_class_id', 'education_grade_id',
+                'student_status_id', 'institution_id', 'academic_period_id']) //POCOR-9977
             ->matching('StudentStatuses', fn($q) =>
             $q->where(['StudentStatuses.code NOT IN' => ['TRANSFERRED', 'WITHDRAWN']])
             )
@@ -644,6 +655,7 @@ class InstitutionClassesTable extends ControllerActionTable
                     $SubjectStudents->aliasField('student_id') => $record->student_id,
                 ]);
             } else {
+                $this->restoreEnrolledClassStudent($record, $newStudents[$record->student_id], $SubjectStudents); //POCOR-9977
                 unset($newStudents[$record->student_id]);
             }
         }
@@ -661,6 +673,58 @@ class InstitutionClassesTable extends ControllerActionTable
     }
 
 
+
+    //POCOR-9977 --start
+    /**
+     * A student picked from "Unassigned Students" can already have a row in this class with
+     * an old status (e.g. PROMOTED after a same-grade, same-period promotion): the list only
+     * treats CURRENT rows as assigned. Save used to skip such a student silently. Set the row
+     * (and her subject rows in this class) back to CURRENT, but only when she really holds a
+     * CURRENT enrolment for the row's institution, period and grade.
+     */
+    private function restoreEnrolledClassStudent(Entity $record, array $selected, $SubjectStudents): void
+    {
+        $currentStatusId = $this->ClassStudents->StudentStatuses->getIdByCode('CURRENT');
+        if ($record->student_status_id == $currentStatusId
+            || !isset($selected['student_status_id'])
+            || $selected['student_status_id'] != $currentStatusId) {
+            return; // already CURRENT, or kept as listed under "Assigned Students"
+        }
+
+        $InstitutionStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionStudents');
+        $hasCurrentEnrolment = $InstitutionStudents->exists([
+            $InstitutionStudents->aliasField('student_id') => $record->student_id,
+            $InstitutionStudents->aliasField('institution_id') => $record->institution_id,
+            $InstitutionStudents->aliasField('academic_period_id') => $record->academic_period_id,
+            $InstitutionStudents->aliasField('education_grade_id') => $record->education_grade_id,
+            $InstitutionStudents->aliasField('student_status_id') => $currentStatusId,
+        ]);
+        if (!$hasCurrentEnrolment) {
+            return;
+        }
+
+        $previousStatusId = $record->student_status_id;
+        $record->student_status_id = $currentStatusId;
+        if (!$this->ClassStudents->save($record)) { // afterSave recounts the class totals
+            Log::write('error', 'POCOR-9977: could not set class student ' . $record->id . ' to CURRENT');
+            return;
+        }
+
+        $subjectRows = $SubjectStudents->find()
+            ->where([
+                $SubjectStudents->aliasField('student_id') => $record->student_id,
+                $SubjectStudents->aliasField('institution_class_id') => $record->institution_class_id,
+                $SubjectStudents->aliasField('academic_period_id') => $record->academic_period_id,
+                $SubjectStudents->aliasField('education_grade_id') => $record->education_grade_id,
+                $SubjectStudents->aliasField('student_status_id') => $previousStatusId,
+            ])
+            ->all();
+        foreach ($subjectRows as $subjectRow) {
+            $subjectRow->student_status_id = $currentStatusId;
+            $SubjectStudents->save($subjectRow);
+        }
+    }
+    //POCOR-9977 --end
 
     //POCOR-9953 --start
     /** Ids of the current academic period(s). */
@@ -688,7 +752,7 @@ class InstitutionClassesTable extends ControllerActionTable
         return $ClassStudents->find()
             ->select([$ClassStudents->aliasField('student_id')])
             ->innerJoinWith('Users', function ($q) {
-                return $q->where(['Users.status !=' => 1]); //POCOR-9953: same rule as the Edit filter
+                return $q->where(['Users.status NOT IN' => [1, 2]]); //POCOR-9953/POCOR-9973: same rule as the Edit filter
             })
             ->where([
                 $ClassStudents->aliasField('institution_class_id') => $classId,
@@ -1045,7 +1109,7 @@ class InstitutionClassesTable extends ControllerActionTable
                             return $q;
                         }
                         return $q->where(['OR' => [
-                            'Users.status' => 1,
+                            'Users.status IN' => [1, 2], //POCOR-9973: Active + Locked
                             'ClassStudents.academic_period_id NOT IN' => $currentPeriodIds,
                         ]]);
                     }
@@ -1333,7 +1397,7 @@ class InstitutionClassesTable extends ControllerActionTable
         // Display only - the class rows themselves are not touched.
         if ($entity->has('academic_period') && (int)$entity->academic_period->current === 1) {
             foreach ($entity->class_students as $key => $value) {
-                if (!empty($value->user) && (int)$value->user->status !== 1) {
+                if (!empty($value->user) && !in_array((int)$value->user->status, [1, 2], true)) { //POCOR-9973: keep Locked
                     unset($entity->class_students[$key]);
                 }
             }
@@ -1924,7 +1988,7 @@ class InstitutionClassesTable extends ControllerActionTable
                 $students->aliasField('student_status_id') => $enrolled,
                 $students->aliasField('education_grade_id') . ' IN' => $classGrades,
                 $students->aliasField('academic_period_id')  => $academicPeriodId,
-                'Users.status' => 1, //POCOR-9953: inactive (e.g. merged) accounts cannot be assigned to a class
+                'Users.status IN' => [1, 2], //POCOR-9953/POCOR-9973: Locked students can still be assigned; inactive (e.g. merged) accounts cannot be assigned to a class
                 'ClassStudents.id IS NULL' //dont have class assigned
             ])
             ->order([

@@ -93,7 +93,7 @@ class CounsellingsTable extends AppTable
                 'valueField' => 'name_with_id'
             ])
             ->where([
-                $this->Users->aliasField('status') => 1
+                $this->Users->aliasField('status') . ' IN' => [1, 2] //POCOR-9973: Active + Locked
             ])
             ->order([
                 $this->Users->aliasField('first_name'),

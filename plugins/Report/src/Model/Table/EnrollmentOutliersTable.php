@@ -70,7 +70,7 @@ class EnrollmentOutliersTable extends AppTable  {
 				    ON security_users.id = institution_students.student_id
 				    WHERE academic_periods.id = $academicPeriodId
 				    AND IF((CURRENT_DATE >= academic_periods.start_date AND CURRENT_DATE <= academic_periods.end_date), institution_students.student_status_id = 1, institution_students.student_status_id IN (1, 7, 6, 8))
-				    AND security_users.status = 1
+				    AND security_users.status IN (1, 2) -- POCOR-9973: Active + Locked
 				    GROUP BY institutions.id)";
 		$subquery = $this->ConfigItems
 		->find()
