@@ -1100,7 +1100,9 @@ class ReportCardGpaTable extends ControllerActionTable
         /* POCOR-9980: for each subject + assessment period, use this school's mark when it has one.
            A mark from another school (e.g. the school the student transferred out of) is used only
            when this school has none for that slot. Before, the latest mark from ANY school won, so a
-           later mark saved under the old school replaced this school's mark. */
+           later mark saved under the old school replaced this school's mark. A row of this school
+           holding only a grading option (marks NULL) is not a mark, so it does not block the other
+           school's mark. */
         $ownSchoolMarkFirst = "(assessment_item_results.institution_id = $institutionId OR NOT EXISTS (
                 SELECT 1 FROM assessment_item_results own_school
                 WHERE own_school.student_id = assessment_item_results.student_id
@@ -1109,7 +1111,8 @@ class ReportCardGpaTable extends ControllerActionTable
                     AND own_school.assessment_id = assessment_item_results.assessment_id
                     AND own_school.education_subject_id = assessment_item_results.education_subject_id
                     AND own_school.assessment_period_id = assessment_item_results.assessment_period_id
-                    AND own_school.institution_id = $institutionId))";
+                    AND own_school.institution_id = $institutionId
+                    AND own_school.marks IS NOT NULL))";
 
         $sql = "
         SELECT
