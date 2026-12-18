@@ -1097,6 +1097,20 @@ class ReportCardGpaTable extends ControllerActionTable
     ): float {
         $connection = ConnectionManager::get('default');
 
+        /* POCOR-9980: for each subject + assessment period, use this school's mark when it has one.
+           A mark from another school (e.g. the school the student transferred out of) is used only
+           when this school has none for that slot. Before, the latest mark from ANY school won, so a
+           later mark saved under the old school replaced this school's mark. */
+        $ownSchoolMarkFirst = "(assessment_item_results.institution_id = $institutionId OR NOT EXISTS (
+                SELECT 1 FROM assessment_item_results own_school
+                WHERE own_school.student_id = assessment_item_results.student_id
+                    AND own_school.academic_period_id = assessment_item_results.academic_period_id
+                    AND own_school.education_grade_id = assessment_item_results.education_grade_id
+                    AND own_school.assessment_id = assessment_item_results.assessment_id
+                    AND own_school.education_subject_id = assessment_item_results.education_subject_id
+                    AND own_school.assessment_period_id = assessment_item_results.assessment_period_id
+                    AND own_school.institution_id = $institutionId))";
+
         $sql = "
         SELECT
             IFNULL(ind_gpa.gpa_per_student, 0.00) gpa,
@@ -1238,6 +1252,7 @@ class ReportCardGpaTable extends ControllerActionTable
                         assessment_item_results
                     WHERE
                         assessment_item_results.academic_period_id = $academicPeriodId AND assessment_item_results.student_id = $studentId
+                        AND $ownSchoolMarkFirst
                     GROUP BY
                         assessment_item_results.academic_period_id,
                         assessment_item_results.education_grade_id,
@@ -1267,6 +1282,7 @@ class ReportCardGpaTable extends ControllerActionTable
             exemption_details.assessment_id = assessment_item_results.assessment_id AND exemption_details.education_subject_id = assessment_item_results.education_subject_id AND exemption_details.student_id = assessment_item_results.student_id AND exemption_details.institution_class_id = assessment_item_results.institution_classes_id AND exemption_details.education_grade_id = assessment_item_results.education_grade_id AND exemption_details.assessment_period_id = assessment_item_results.assessment_period_id
         WHERE
             assessment_item_results.academic_period_id = $academicPeriodId AND assessment_item_results.student_id = $studentId AND exemption_details.assessment_id IS NULL
+            AND $ownSchoolMarkFirst
             ) subq2
         ON
             subq2.academic_period_id = institution_subject_students.academic_period_id AND subq2.education_grade_id = institution_subject_students.education_grade_id AND subq2.student_id = institution_subject_students.student_id AND subq2.education_subject_id = institution_subject_students.education_subject_id AND subq2.academic_term = term_info.academic_term AND subq2.assessment_period_id = term_info.assessment_period_id
