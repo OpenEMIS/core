@@ -1783,76 +1783,93 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
         $educationGradeId,
         $educationGradeGpaId): \Cake\Datasource\EntityInterface
     {
-        $gpa = ReportCardGpaTable::getGpaForStudentGpa($institutionId,
-            $studentId,
-            $academicPeriodId,
-            $educationGradeId,
-            $educationGradeGpaId);
-        $cum_gpa = self::getCumulativeGpaForStudentGpa($institutionId,
-            $studentId,
-            $academicPeriodId,
-            $educationGradeId,
-            $educationGradeGpaId);
-//        $gpa = 0;
-        $session = new Session();
-        if (is_null($session->read('Auth.User.id'))) {
-            $userId = 1;    // Super Admin
-        } else {
-            $userId = $session->read('Auth.User.id');
+        $gpaTable = self::getDynamicTableInstance('Institution.InstitutionStudentsGpa');
+        $conn = $gpaTable->getConnection();
+
+        // POCOR-9979: same lock ReportCardGpaTable::insertGpaPerStudentPerGpa() uses, and the
+        // same key format, so the two never race against each other either -- without it, two
+        // concurrent report-card workers for the same student could both find no existing row
+        // below and both insert, producing the duplicate GPA rows that get averaged into a wrong
+        // Cumulative GPA. See that method for the full explanation.
+        $lockName = ReportCardGpaTable::gpaLockName($institutionId, $studentId, $academicPeriodId, $educationGradeId, $educationGradeGpaId);
+        $gotLock = (bool)$conn->execute('SELECT GET_LOCK(?, 10)', [$lockName])->fetch()[0];
+        if (!$gotLock) {
+            throw new \Exception("Could not acquire GPA lock for student $studentId (gpa term $educationGradeGpaId) within 10 seconds.");
         }
 
-        $gpaTable = self::getDynamicTableInstance('Institution.InstitutionStudentsGpa');
-        $existing = $gpaTable->find()
-            ->where([
-                'student_id' => $studentId,
-                'institution_id' => $institutionId,
-                'academic_period_id' => $academicPeriodId,
-                'education_grade_id' => $educationGradeId,
-                'education_grades_gpa_id' => $educationGradeGpaId,
-            ])
-            ->first();
-        // POCOR-9177 start: make it less
-        $new = false;
-        if ($existing) {
+        try {
+            $gpa = ReportCardGpaTable::getGpaForStudentGpa($institutionId,
+                $studentId,
+                $academicPeriodId,
+                $educationGradeId,
+                $educationGradeGpaId);
+            $cum_gpa = self::getCumulativeGpaForStudentGpa($institutionId,
+                $studentId,
+                $academicPeriodId,
+                $educationGradeId,
+                $educationGradeGpaId);
+//        $gpa = 0;
+            $session = new Session();
+            if (is_null($session->read('Auth.User.id'))) {
+                $userId = 1;    // Super Admin
+            } else {
+                $userId = $session->read('Auth.User.id');
+            }
+
+            $existing = $gpaTable->find()
+                ->where([
+                    'student_id' => $studentId,
+                    'institution_id' => $institutionId,
+                    'academic_period_id' => $academicPeriodId,
+                    'education_grade_id' => $educationGradeId,
+                    'education_grades_gpa_id' => $educationGradeGpaId,
+                ])
+                ->order(['id' => 'ASC']) // POCOR-9979: deterministic pick if duplicates from before this fix still exist
+                ->first();
+            // POCOR-9177 start: make it less
+            $new = false;
+            if ($existing) {
 //            Log::debug(print_r([$gpa, $cum_gpa, $existing], true));
-            if ($existing->gpa != $gpa || $existing->cumulative_gpa != $cum_gpa) {
+                if ($existing->gpa != $gpa || $existing->cumulative_gpa != $cum_gpa) {
+                    $new = true;
+                    $existing   = $gpaTable->patchEntity($existing, [
+                        'gpa' => $gpa,
+                        'cumulative_gpa' => $cum_gpa,
+                        'modified_user_id' => $userId,
+                        'modified' => FrozenTime::now()
+                    ]);
+                }
+            } else {
                 $new = true;
-                $existing   = $gpaTable->patchEntity($existing, [
+                    $existing = $gpaTable->newEntity([
+                    'student_id' => $studentId,
+                    'institution_id' => $institutionId,
+                    'academic_period_id' => $academicPeriodId,
+                    'education_grade_id' => $educationGradeId,
+                    'education_grades_gpa_id' => $educationGradeGpaId,
                     'gpa' => $gpa,
                     'cumulative_gpa' => $cum_gpa,
-                    'modified_user_id' => $userId,
-                    'modified' => FrozenTime::now()
+                    'created_user_id' => $userId,
+                    'created' => FrozenTime::now()
                 ]);
             }
-        } else {
-            $new = true;
-                $existing = $gpaTable->newEntity([
-                'student_id' => $studentId,
-                'institution_id' => $institutionId,
-                'academic_period_id' => $academicPeriodId,
-                'education_grade_id' => $educationGradeId,
-                'education_grades_gpa_id' => $educationGradeGpaId,
-                'gpa' => $gpa,
-                'cumulative_gpa' => $cum_gpa,
-                'created_user_id' => $userId,
-                'created' => FrozenTime::now()
-            ]);
-        }
 
-        if ($new) {
-            $conn = $gpaTable->getConnection();
-            $conn->begin();
-            if ($gpaTable->save($existing)) {
-                $conn->commit();
-                return $existing; // or whatever
-            } else {
-                $conn->rollback();
-                throw new \Exception("Failed to save GPA record.");
+            if ($new) {
+                $conn->begin();
+                if ($gpaTable->save($existing)) {
+                    $conn->commit();
+                    return $existing; // or whatever
+                } else {
+                    $conn->rollback();
+                    throw new \Exception("Failed to save GPA record.");
+                }
+            }else{
+                return $existing;
             }
-        }else{
-            return $existing;
+            // POCOR-9177 end
+        } finally {
+            $conn->execute('SELECT RELEASE_LOCK(?)', [$lockName]);
         }
-        // POCOR-9177 end
     }
 
     /**

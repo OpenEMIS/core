@@ -58,15 +58,23 @@ class GenerateAllReportCardsShell extends Shell
             // print_r($recordToProcess ); die;
 
             if (!empty($recordToProcess)) {
-                $this->out('Generating report card for Student ' . $recordToProcess['student_id'] . ' (' . FrozenTime::now() . ')');
+                // POCOR-9979: claim this row atomically. AutomateReportCardGeneration runs
+                // several of these workers in parallel, so another worker can select the same
+                // "oldest waiting" row before this worker's UPDATE commits. Adding the status
+                // condition here means the UPDATE only succeeds for whichever worker gets there
+                // first; the other gets 0 affected rows and must NOT generate for this student --
+                // without this check, both workers used to proceed and each insert their own GPA
+                // row for the same student/term, producing the duplicate-GPA bug.
+                $claimed = 0;
                 try {
                     $todayDate = FrozenTime::now();
                     $todayDate = FrozenTime::parse('now');
                     $_now = $todayDate->i18nFormat('yyyy-MM-dd HH:mm:ss');
-                    $this->ReportCardProcesses->updateAll(['status' => $this->ReportCardProcesses::RUNNING, 'modified' => $_now], [
+                    $claimed = $this->ReportCardProcesses->updateAll(['status' => $this->ReportCardProcesses::RUNNING, 'modified' => $_now], [
                         'report_card_id' => $recordToProcess['report_card_id'],
                         'institution_class_id' => $recordToProcess['institution_class_id'],
-                        'student_id' => $recordToProcess['student_id']
+                        'student_id' => $recordToProcess['student_id'],
+                        'status' => $this->ReportCardProcesses::NEW_PROCESS
                     ]);
                 } catch (\Exception $e) {
                     $this->out('Error in update report ' . $recordToProcess['student_id']);
@@ -74,24 +82,33 @@ class GenerateAllReportCardsShell extends Shell
                     unset($e); // POCOR-9965: release it so it can't keep the DB connection open past the disconnect
                 }
 
-                $excelParams = new ArrayObject([]);
-                $excelParams['className'] = 'CustomExcel.ReportCards';
-                $excelParams['requestQuery'] = $recordToProcess;
+                if ($claimed > 0) {
+                    $this->out('Generating report card for Student ' . $recordToProcess['student_id'] . ' (' . FrozenTime::now() . ')');
 
-                try {
-                    $this->ReportCards->renderExcelTemplate($excelParams);
-                } catch (\Throwable $e) { // POCOR-9965: also catch PHP Errors (e.g. TypeError) so the chain continues
-                    $this->out('Error generating Report Card for Student One ' . $recordToProcess['student_id']);
-                    $this->out(get_class($e) . ': ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
-                    // Release it: its stack trace can hold DB objects, which would stop the disconnect before spawning from closing the socket.
-                    unset($e);
-                }
-                // POCOR-9965: a failed render does not delete its temp logo; remove it here.
-                if (isset($excelParams['temp_logo']) && is_file($excelParams['temp_logo'])) {
-                    @unlink($excelParams['temp_logo']);
+                    $excelParams = new ArrayObject([]);
+                    $excelParams['className'] = 'CustomExcel.ReportCards';
+                    $excelParams['requestQuery'] = $recordToProcess;
+
+                    try {
+                        $this->ReportCards->renderExcelTemplate($excelParams);
+                    } catch (\Throwable $e) { // POCOR-9965: also catch PHP Errors (e.g. TypeError) so the chain continues
+                        $this->out('Error generating Report Card for Student One ' . $recordToProcess['student_id']);
+                        $this->out(get_class($e) . ': ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
+                        // Release it: its stack trace can hold DB objects, which would stop the disconnect before spawning from closing the socket.
+                        unset($e);
+                    }
+                    // POCOR-9965: a failed render does not delete its temp logo; remove it here.
+                    if (isset($excelParams['temp_logo']) && is_file($excelParams['temp_logo'])) {
+                        @unlink($excelParams['temp_logo']);
+                    }
+
+                    $this->out('End generating report card for Student Two ' . $recordToProcess['student_id'] . ' (' . FrozenTime::now() . ')');
+                } else {
+                    // POCOR-9979: another worker already claimed this student between our SELECT
+                    // and our UPDATE -- skip it without generating again.
+                    $this->out('Skipped Student ' . $recordToProcess['student_id'] . ' - already claimed by another worker (' . FrozenTime::now() . ')');
                 }
 
-                $this->out('End generating report card for Student Two ' . $recordToProcess['student_id'] . ' (' . FrozenTime::now() . ')');
                 $this->SystemProcesses->updateProcess($systemProcessId, FrozenTime::now(), $this->SystemProcesses::COMPLETED);
                 $this->recursiveCallToMyself($this->args);
             } else {
