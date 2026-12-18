@@ -84,6 +84,7 @@ class ReportCardGpaTable extends ControllerActionTable
                 ];
 
            // $buttons['view']['url'] = $url;
+            $buttons = $this->addGpaTermToViewUrl($buttons, $entity); // POCOR-9980
         }
         $gpa_id = intval($this->request->getQuery('gpa_name'));
         if($gpa_id < 1){
@@ -505,6 +506,20 @@ class ReportCardGpaTable extends ControllerActionTable
         $this->field('openemis_no', ['sort' => ['field' => 'Users.openemis_no']]);
         $this->field('student_name');
         $this->setFieldOrder(['academic_period_id', 'institution_class', 'openemis_no', 'student_name', 'gpa_name', 'gpa']);
+    }
+
+    /**
+     * POCOR-9980: the list has one row per student per GPA term, but the View link only carries the
+     * class-student row. Pass the clicked row's term so the details page shows that term.
+     */
+    private function addGpaTermToViewUrl(array $buttons, Entity $entity): array
+    {
+        if (!empty($entity->education_grades_gpa_id) && $entity->education_grades_gpa_id > 0) {
+            $query = $buttons['view']['url']['?'] ?? [];
+            $query['gpa_id'] = (int)$entity->education_grades_gpa_id;
+            $buttons['view']['url']['?'] = $query;
+        }
+        return $buttons;
     }
 
     /**
