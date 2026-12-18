@@ -66,6 +66,7 @@ class GenerateAllReportCardsShell extends Shell
                 // without this check, both workers used to proceed and each insert their own GPA
                 // row for the same student/term, producing the duplicate-GPA bug.
                 $claimed = 0;
+                $claimFailed = false;
                 try {
                     $todayDate = FrozenTime::now();
                     $todayDate = FrozenTime::parse('now');
@@ -77,6 +78,10 @@ class GenerateAllReportCardsShell extends Shell
                         'status' => $this->ReportCardProcesses::NEW_PROCESS
                     ]);
                 } catch (\Exception $e) {
+                    // POCOR-9979: distinct from the "lost the race" skip below -- $claimed stays 0
+                    // here too, but the real cause is this exception, not another worker winning
+                    // the claim. Without this flag the skip message below would misreport why.
+                    $claimFailed = true;
                     $this->out('Error in update report ' . $recordToProcess['student_id']);
                     $this->out($e->getMessage());
                     unset($e); // POCOR-9965: release it so it can't keep the DB connection open past the disconnect
@@ -103,6 +108,8 @@ class GenerateAllReportCardsShell extends Shell
                     }
 
                     $this->out('End generating report card for Student Two ' . $recordToProcess['student_id'] . ' (' . FrozenTime::now() . ')');
+                } elseif ($claimFailed) {
+                    $this->out('Skipped Student ' . $recordToProcess['student_id'] . ' - claim failed due to an error, see above (' . FrozenTime::now() . ')');
                 } else {
                     // POCOR-9979: another worker already claimed this student between our SELECT
                     // and our UPDATE -- skip it without generating again.
