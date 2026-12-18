@@ -2056,20 +2056,30 @@ class InstitutionSubjectsTable extends ControllerActionTable
      */
     public function onGetTotalStudents(EventInterface $event, Entity $entity)
     {
-        return TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents')
-            ->getEnrolledCountBySubject($entity->id);
+        return $this->getSubjectStudentCount($entity);
     }
 
     public function onGetTotalMaleStudents(EventInterface $event, Entity $entity)
     {
-        return TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents')
-            ->getEnrolledCountBySubject($entity->id, 1); // male
+        return $this->getSubjectStudentCount($entity, 1); // male
     }
 
     public function onGetTotalFemaleStudents(EventInterface $event, Entity $entity)
     {
+        return $this->getSubjectStudentCount($entity, 2); // female
+    }
+
+    /** POCOR-9975: academic_period_id => is current, resolved once per request for the list/view. */
+    private $periodIsCurrent = [];
+
+    private function getSubjectStudentCount(Entity $entity, $genderId = null)
+    {
+        $periodId = $entity->academic_period_id;
+        if (!array_key_exists($periodId, $this->periodIsCurrent)) {
+            $this->periodIsCurrent[$periodId] = $this->AcademicPeriods->exists(['id' => $periodId, 'current' => 1]);
+        }
         return TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents')
-            ->getEnrolledCountBySubject($entity->id, 2); // female
+            ->getEnrolledCountBySubject($entity->id, $genderId, $this->periodIsCurrent[$periodId]);
     }
 
     public function onExcelGetTotalStudents(EventInterface $event, Entity $entity)

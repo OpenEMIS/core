@@ -143,10 +143,7 @@ class InstitutionSubjectStudentsTable extends AppTable
                     $subjectStudent['education_subject_id'] = $classSubject['education_subject_id'];
                     $subjectStudent['institution_subject_id'] = $classSubject['institution_subject_id'];
                     $entity = $this->newEntity($subjectStudent);
-                    $this->save($entity);
-                    $countMale = $this->getMaleCountBySubject($classSubject['institution_subject_id']);
-                    $countFemale = $this->getFemaleCountBySubject($classSubject['institution_subject_id']);
-                    $this->InstitutionSubjects->updateAll(['total_male_students' => $countMale, 'total_female_students' => $countFemale], ['id' => $classSubject['institution_subject_id']]);
+                    $this->save($entity); // POCOR-9975: afterSave() refreshes the subject's stored counters
                 }
             }
         }
@@ -832,16 +829,21 @@ class InstitutionSubjectStudentsTable extends AppTable
      *
      * @param int $subjectId institution_subjects.id
      * @param int|null $genderId 1 male, 2 female, null for all
+     * @param bool|null $isCurrentPeriod whether the subject's academic period is current;
+     *   pass it when already known (Subjects index resolves it once per period),
+     *   null to look it up fresh (save paths, so a period switch is never missed)
      * @return int
      */
-    public function getEnrolledCountBySubject($subjectId, $genderId = null)
+    public function getEnrolledCountBySubject($subjectId, $genderId = null, ?bool $isCurrentPeriod = null)
     {
-        $isCurrentPeriod = $this->InstitutionSubjects->find()
-            ->innerJoinWith('AcademicPeriods', function ($q) {
-                return $q->where(['AcademicPeriods.current' => 1]);
-            })
-            ->where([$this->InstitutionSubjects->aliasField('id') => $subjectId])
-            ->count() > 0;
+        if ($isCurrentPeriod === null) {
+            $isCurrentPeriod = $this->InstitutionSubjects->find()
+                ->innerJoinWith('AcademicPeriods', function ($q) {
+                    return $q->where(['AcademicPeriods.current' => 1]);
+                })
+                ->where([$this->InstitutionSubjects->aliasField('id') => $subjectId])
+                ->count() > 0;
+        }
 
         $userConditions = [];
         if ($genderId !== null) {
@@ -900,7 +902,7 @@ class InstitutionSubjectStudentsTable extends AppTable
     public function afterSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
 
-        if ($entity->isNew() || $entity->getDirty('student_status_id')) {
+        if ($entity->isNew() || $entity->isDirty('student_status_id')) { // POCOR-9975: getDirty() takes no field in CakePHP 5
             $id = $entity->institution_subject_id;
             $countMale = $this->getMaleCountBySubject($id);
             $countFemale = $this->getFemaleCountBySubject($id);
