@@ -143,10 +143,7 @@ class InstitutionSubjectStudentsTable extends AppTable
                     $subjectStudent['education_subject_id'] = $classSubject['education_subject_id'];
                     $subjectStudent['institution_subject_id'] = $classSubject['institution_subject_id'];
                     $entity = $this->newEntity($subjectStudent);
-                    $this->save($entity);
-                    $countMale = $this->getMaleCountBySubject($classSubject['institution_subject_id']);
-                    $countFemale = $this->getFemaleCountBySubject($classSubject['institution_subject_id']);
-                    $this->InstitutionSubjects->updateAll(['total_male_students' => $countMale, 'total_female_students' => $countFemale], ['id' => $classSubject['institution_subject_id']]);
+                    $this->save($entity); // POCOR-9975: afterSave() refreshes the subject's stored counters
                 }
             }
         }
@@ -802,43 +799,117 @@ class InstitutionSubjectStudentsTable extends AppTable
 
     public function getMaleCountBySubject($subjectId)
     {
-        $gender_id = 1; // male
-        $count = $this
-            ->find()
-            ->contain('Users')
-            ->matching('StudentStatuses', function ($q) {
-                return $q->where(['StudentStatuses.code NOT IN' => ['TRANSFERRED', 'WITHDRAWN']]);
-            })
-            ->where([$this->Users->aliasField('gender_id') => $gender_id])
-            ->where([$this->aliasField('institution_subject_id') => $subjectId])
-            ->count();
-        return $count;
+        return $this->getEnrolledCountBySubject($subjectId, 1); // male
     }
 
     public function getFemaleCountBySubject($subjectId)
     {
-        $gender_id = 2; // female
-        $count = $this
-            ->find()
-            ->contain('Users')
-            ->matching('StudentStatuses', function ($q) {
-                return $q->where(['StudentStatuses.code NOT IN' => ['TRANSFERRED', 'WITHDRAWN']]);
-            })
-            ->where([$this->Users->aliasField('gender_id') => $gender_id])
+        return $this->getEnrolledCountBySubject($subjectId, 2); // female
+    }
+
+    /**
+     * POCOR-9975: single counting rule for a subject's student totals - the subject
+     * equivalent of InstitutionClassStudentsTable::getEnrolledCountByClass() (POCOR-9908).
+     *
+     * Subject in the CURRENT academic period - aligned with Institutions > Students,
+     * Classes and the dashboard (POCOR-9410 / POCOR-9845 / POCOR-9908). A student
+     * counts when ALL hold:
+     *  - the subject row is CURRENT (Enrolled),
+     *  - the user account is Active or Locked (security_users.status IN (1, 2), POCOR-9973),
+     *  - the student holds a CURRENT enrolment in institution_students for the
+     *    same institution, academic period and grade as the subject row.
+     *
+     * Subject in a PAST academic period: a student counts when the subject row is
+     * CURRENT, PROMOTED, GRADUATED or REPEATED - i.e. was enrolled in that period.
+     * Account status is ignored, so a later deactivation never reduces history.
+     *
+     * Counted DISTINCT by student (a student can sit in a subject through more than
+     * one class row). Mirrored in SQL in config/Migrations/*_POCOR9975.php (backfill
+     * + trigger); keep the two in sync.
+     *
+     * @param int $subjectId institution_subjects.id
+     * @param int|null $genderId 1 male, 2 female, null for all
+     * @param bool|null $isCurrentPeriod whether the subject's academic period is current;
+     *   pass it when already known (Subjects index resolves it once per period),
+     *   null to look it up fresh (save paths, so a period switch is never missed)
+     * @return int
+     */
+    public function getEnrolledCountBySubject($subjectId, $genderId = null, ?bool $isCurrentPeriod = null)
+    {
+        if ($isCurrentPeriod === null) {
+            $isCurrentPeriod = $this->InstitutionSubjects->find()
+                ->innerJoinWith('AcademicPeriods', function ($q) {
+                    return $q->where(['AcademicPeriods.current' => 1]);
+                })
+                ->where([$this->InstitutionSubjects->aliasField('id') => $subjectId])
+                ->count() > 0;
+        }
+
+        $userConditions = [];
+        if ($genderId !== null) {
+            $userConditions[$this->Users->aliasField('gender_id')] = $genderId;
+        }
+
+        $query = $this->find()
+            ->select(['total' => 'COUNT(DISTINCT ' . $this->aliasField('student_id') . ')'])
             ->where([$this->aliasField('institution_subject_id') => $subjectId])
-            ->count();
-        return $count;
+            ->disableHydration();
+
+        if (!$isCurrentPeriod) {
+            $row = $query
+                ->innerJoinWith('Users', function ($q) use ($userConditions) {
+                    return $q->where($userConditions);
+                })
+                ->innerJoinWith('StudentStatuses', function ($q) {
+                    return $q->where(['StudentStatuses.code IN' => ['CURRENT', 'PROMOTED', 'GRADUATED', 'REPEATED']]);
+                })
+                ->first();
+
+            return $row ? (int)$row['total'] : 0;
+        }
+
+        $InstitutionStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionStudents');
+        $currentEnrolment = $InstitutionStudents->find()
+            ->select(['id' => $InstitutionStudents->aliasField('id')])
+            ->innerJoin(['EnrolmentStatuses' => 'student_statuses'], [
+                'EnrolmentStatuses.id = ' . $InstitutionStudents->aliasField('student_status_id'),
+                'EnrolmentStatuses.code' => 'CURRENT'
+            ])
+            ->where([
+                $InstitutionStudents->aliasField('student_id') . ' = ' . $this->aliasField('student_id'),
+                $InstitutionStudents->aliasField('institution_id') . ' = ' . $this->aliasField('institution_id'),
+                $InstitutionStudents->aliasField('academic_period_id') . ' = ' . $this->aliasField('academic_period_id'),
+                $InstitutionStudents->aliasField('education_grade_id') . ' = ' . $this->aliasField('education_grade_id'),
+            ]);
+
+        $userConditions[$this->Users->aliasField('status') . ' IN'] = [1, 2]; //POCOR-9973: Active + Locked
+
+        $row = $query
+            ->innerJoinWith('Users', function ($q) use ($userConditions) {
+                return $q->where($userConditions);
+            })
+            ->innerJoinWith('StudentStatuses', function ($q) {
+                return $q->where(['StudentStatuses.code' => 'CURRENT']);
+            })
+            ->where(function ($exp) use ($currentEnrolment) {
+                return $exp->exists($currentEnrolment);
+            })
+            ->first();
+
+        return $row ? (int)$row['total'] : 0;
     }
 
     public function afterSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
 
-        if ($entity->isNew() || $entity->getDirty('student_status_id')) {
+        if ($entity->isNew() || $entity->isDirty('student_status_id')) { // POCOR-9975: getDirty() takes no field in CakePHP 5
             $id = $entity->institution_subject_id;
             $countMale = $this->getMaleCountBySubject($id);
             $countFemale = $this->getFemaleCountBySubject($id);
 
-            //$this->InstitutionSubjects->updateAll(['total_male_students' => $countMale, 'total_female_students' => $countFemale], ['id' => $id]);
+            // POCOR-9975: keep the stored counters (Excel export, report cards) in step with
+            // status changes such as promotion / graduation / withdrawal.
+            $this->InstitutionSubjects->updateAll(['total_male_students' => $countMale, 'total_female_students' => $countFemale], ['id' => $id]);
         }
     }
 
