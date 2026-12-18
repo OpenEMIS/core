@@ -1557,59 +1557,87 @@ class ReportCardGpaTable extends ControllerActionTable
         $educationGradeId,
         $educationGradeGpaId): \Cake\Datasource\EntityInterface
     {
-        $gpa = self::getGpaForStudentGpa($institutionId,
-            $studentId,
-            $academicPeriodId,
-            $educationGradeId,
-            $educationGradeGpaId);
-//        $gpa = 0;
-        $session = new Session();
-        if (is_null($session->read('Auth.User.id'))) {
-            $userId = 1;    // Super Admin
-        }else {
-            $userId = $session->read('Auth.User.id');
-        }
-
         $gpaTable = self::getDynamicTableInstance('Institution.InstitutionStudentsGpa');
-        $existing = $gpaTable->find()
-            ->where([
-                'student_id' => $studentId,
-                'institution_id' => $institutionId,
-                'academic_period_id' => $academicPeriodId,
-                'education_grade_id' => $educationGradeId,
-                'education_grades_gpa_id' => $educationGradeGpaId,
-            ])
-            ->first();
-
-        if ($existing) {
-            $existing = $gpaTable->patchEntity($existing, [
-                'gpa' => $gpa,
-                'modified_user_id' => $userId,
-                'modified' => FrozenTime::now()
-            ]);
-        } else {
-            $existing = $gpaTable->newEntity([
-                'student_id' => $studentId,
-                'institution_id' => $institutionId,
-                'academic_period_id' => $academicPeriodId,
-                'education_grade_id' => $educationGradeId,
-                'education_grades_gpa_id' => $educationGradeGpaId,
-                'gpa' => $gpa,
-                'created_user_id' => $userId,
-                'created' => FrozenTime::now()
-            ]);
-        }
         $conn = $gpaTable->getConnection();
-        $conn->begin();
 
-        if ($gpaTable->save($existing)) {
-            $conn->commit();
-            return $existing; // or whatever
-        } else {
-            $conn->rollback();
-            throw new \Exception("Failed to save GPA record.");
+        // POCOR-9979: several report-card workers can process the same student at the same
+        // moment (GenerateAllReportCardsShell). Without this lock, two workers could both find
+        // no existing row for this exact student/institution/period/grade/gpa-term below and
+        // both insert, producing duplicate GPA rows that then get averaged into a wrong
+        // Cumulative GPA. The lock name is scoped to this exact combination so unrelated
+        // students/terms are never blocked by each other. There is no unique key on this table
+        // yet (planned separately, after the existing duplicates are cleaned up), so this lock
+        // is what makes the "find, then insert-or-update" below atomic in the meantime.
+        $lockName = self::gpaLockName($institutionId, $studentId, $academicPeriodId, $educationGradeId, $educationGradeGpaId);
+        $gotLock = (bool)$conn->execute('SELECT GET_LOCK(?, 10)', [$lockName])->fetch()[0];
+        if (!$gotLock) {
+            throw new \Exception("Could not acquire GPA lock for student $studentId (gpa term $educationGradeGpaId) within 10 seconds.");
         }
 
+        try {
+            $gpa = self::getGpaForStudentGpa($institutionId,
+                $studentId,
+                $academicPeriodId,
+                $educationGradeId,
+                $educationGradeGpaId);
+//        $gpa = 0;
+            $session = new Session();
+            if (is_null($session->read('Auth.User.id'))) {
+                $userId = 1;    // Super Admin
+            }else {
+                $userId = $session->read('Auth.User.id');
+            }
+
+            $existing = $gpaTable->find()
+                ->where([
+                    'student_id' => $studentId,
+                    'institution_id' => $institutionId,
+                    'academic_period_id' => $academicPeriodId,
+                    'education_grade_id' => $educationGradeId,
+                    'education_grades_gpa_id' => $educationGradeGpaId,
+                ])
+                ->order(['id' => 'ASC']) // POCOR-9979: deterministic pick if duplicates from before this fix still exist
+                ->first();
+
+            if ($existing) {
+                $existing = $gpaTable->patchEntity($existing, [
+                    'gpa' => $gpa,
+                    'modified_user_id' => $userId,
+                    'modified' => FrozenTime::now()
+                ]);
+            } else {
+                $existing = $gpaTable->newEntity([
+                    'student_id' => $studentId,
+                    'institution_id' => $institutionId,
+                    'academic_period_id' => $academicPeriodId,
+                    'education_grade_id' => $educationGradeId,
+                    'education_grades_gpa_id' => $educationGradeGpaId,
+                    'gpa' => $gpa,
+                    'created_user_id' => $userId,
+                    'created' => FrozenTime::now()
+                ]);
+            }
+
+            $conn->begin();
+
+            if ($gpaTable->save($existing)) {
+                $conn->commit();
+                return $existing; // or whatever
+            } else {
+                $conn->rollback();
+                throw new \Exception("Failed to save GPA record.");
+            }
+        } finally {
+            $conn->execute('SELECT RELEASE_LOCK(?)', [$lockName]);
+        }
+    }
+
+    // POCOR-9979: shared by insertGpaPerStudentPerGpa() and
+    // ReportCardCumulativeGpaTable::insertCumulativeGpaPerStudentPerGpa() so both serialize
+    // against each other, not just against repeated calls of themselves.
+    public static function gpaLockName($institutionId, $studentId, $academicPeriodId, $educationGradeId, $educationGradeGpaId): string
+    {
+        return sprintf('gpa_%d_%d_%d_%d_%d', $institutionId, $studentId, $academicPeriodId, $educationGradeId, $educationGradeGpaId);
     }
 
 
