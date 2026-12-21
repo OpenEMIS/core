@@ -1,3 +1,15 @@
+### 5.29.6 - 2026-12-18
+- Bug Fixed: GPA : Multiple GPA record created at the same time for the same student
+- Bug Fixed: GPA calculation is incorrect. 
+- Bug Fixed: Institutions > Academic>  Subjects : Incorrect student counts
+
+### 5.29.5 - 2026-12-17
+- Bug Fixed: Student Transition (grade change) updates the enrolment grade but leaves the class and subject records on the old grade, and marks the previous year "Transferred" instead of "Repeated"
+- Bug Fixed: Institutions > Performance > Report Cards > Comments : The comments do not show until their respective report cards are not generated. 
+- Bug Fixed: Report Cards > Merge and Download PDF returns another school's report cards or misses some cards when merges run at the same time; merge also adds heavy load to the app server
+- Bug Fixed: Core>Institution>Academic>Classes: The student not getting added to the homeroom
+- Bug Fixed: Institution > Students : Students with a locked account are missing from Institution > Students
+
 ### 5.29.4 - 2026-12-12
 - Bug Fixed: Report cards: fixed template images (e.g. Ministry crest) are invisible in generated PDFs. The transparency step treats a missing opacity value as 0%.
 

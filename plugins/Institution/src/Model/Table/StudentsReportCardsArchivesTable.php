@@ -1251,7 +1251,8 @@ class StudentsReportCardsArchivesTable extends ControllerActionTable
         $statusArray = [self::GENERATED, self::PUBLISHED];
 
         $files = $this->StudentsReportCardsArchived->find()
-            ->contain(['Students', 'ReportCards'])
+            // POCOR-9976: only the columns used below (not the template, photo or other blobs)
+            ->select([$this->StudentsReportCardsArchived->aliasField('file_name'), $this->StudentsReportCardsArchived->aliasField('file_content')])
             ->where([
                 $this->StudentsReportCardsArchived->aliasField('institution_id') => $params['institution_id'],
                 $this->StudentsReportCardsArchived->aliasField('institution_class_id') => $params['institution_class_id'],
@@ -1266,7 +1267,8 @@ class StudentsReportCardsArchivesTable extends ControllerActionTable
         if (!empty($files)) {
             $path = WWW_ROOT . 'export' . DS . 'customexcel' . DS;
             $zipName = 'ReportCards' . '_' . date('Ymd') . 'T' . date('His') . '.zip';
-            $filepath = $path . $zipName;
+            // POCOR-9976: unique name on disk, so downloads in the same second do not share one zip; the user still gets $zipName
+            $filepath = $path . bin2hex(random_bytes(8)) . '_' . $zipName;
 
             $zip = new ZipArchive;
             $zip->open($filepath, ZipArchive::CREATE);
@@ -1311,7 +1313,8 @@ class StudentsReportCardsArchivesTable extends ControllerActionTable
         $statusArray = [self::GENERATED, self::PUBLISHED];
 
         $files = $this->StudentsReportCardsArchived->find()
-            ->contain(['Students', 'ReportCards'])
+            // POCOR-9976: only the columns used below (not the template, photo or other blobs)
+            ->select([$this->StudentsReportCardsArchived->aliasField('file_name'), $this->StudentsReportCardsArchived->aliasField('file_content_pdf')])
             ->where([
                 $this->StudentsReportCardsArchived->aliasField('institution_id') => $params['institution_id'],
                 $this->StudentsReportCardsArchived->aliasField('institution_class_id') => $params['institution_class_id'],
@@ -1326,7 +1329,8 @@ class StudentsReportCardsArchivesTable extends ControllerActionTable
         if (!empty($files)) {
             $path = WWW_ROOT . 'export' . DS . 'customexcel' . DS;
             $zipName = 'ReportCards' . '_' . date('Ymd') . 'T' . date('His') . '.zip';
-            $filepath = $path . $zipName;
+            // POCOR-9976: unique name on disk, so downloads in the same second do not share one zip; the user still gets $zipName
+            $filepath = $path . bin2hex(random_bytes(8)) . '_' . $zipName;
 
             $zip = new ZipArchive;
             $zip->open($filepath, ZipArchive::CREATE);

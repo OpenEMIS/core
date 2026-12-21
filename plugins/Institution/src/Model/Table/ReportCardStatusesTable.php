@@ -1149,7 +1149,9 @@ class ReportCardStatusesTable extends ControllerActionTable
         $params = $this->getQueryString();
         $statusArray = [self::GENERATED, self::PUBLISHED];
         $files = $this->StudentsReportCards->find()
-            ->contain(['Students', 'ReportCards'])
+            // POCOR-9976: only the columns the merge uses (not the Excel file, template or photo blobs)
+            ->select([$this->StudentsReportCards->aliasField('id'), $this->StudentsReportCards->aliasField('file_content_pdf')])
+            ->leftJoinWith('Students')
             ->where([
                 $this->StudentsReportCards->aliasField('institution_id') => $params['institution_id'],
                 $this->StudentsReportCards->aliasField('institution_class_id') => $params['institution_class_id'],
@@ -1159,19 +1161,20 @@ class ReportCardStatusesTable extends ControllerActionTable
                 $this->StudentsReportCards->aliasField('file_content IS NOT NULL'),
                 $this->StudentsReportCards->aliasField('file_content_pdf IS NOT NULL')
             ])
+            // POCOR-9976: same order as the student list on the Report Cards page
+            ->order(['Students.first_name' => 'ASC', 'Students.last_name' => 'ASC', $this->StudentsReportCards->aliasField('student_id') => 'ASC'])
             ->toArray();
 
         if (!empty($files)) {
-            header('Content-type: application/pdf');
-            header('Content-Disposition: inline; filename="' . $fileName . '"');
-            header('Content-Transfer-Encoding: binary');
-            header('Accept-Ranges: bytes');
+            // POCOR-9976: the PDF headers are sent by mergePDFFiles() only when there is a PDF to send
             $filePaths = [];
 
             $path = WWW_ROOT . 'export' . DS . 'customexcel' . DS;
+            // POCOR-9976: unique per request, so concurrent merges do not overwrite or delete each other's files
+            $requestKey = bin2hex(random_bytes(8));
             $counter = 0;
             foreach ($files as $file) {
-                $filename = 'ReportCards' . '_' . date('Ymd') . '_' . $counter . '.pdf';
+                $filename = 'ReportCards' . '_' . date('Ymd') . '_' . $requestKey . '_' . $counter . '.pdf';
                 $filepath = $path . $filename;
                 $pdfBinary = null;
                 try {
@@ -1215,10 +1218,13 @@ class ReportCardStatusesTable extends ControllerActionTable
                 $counter++;  // POCOR-9537: Increment counter to ensure unique filenames
 
             }
-            if (!empty($filePaths)) {
-                $this->mergePDFFiles($filePaths);
+            if (!empty($filePaths) && $this->mergePDFFiles($filePaths)) {
+                exit();
             }
-            exit();
+            // POCOR-9976: no PDF could be merged: show the message instead of a blank page or an error
+            $event->stopPropagation();
+            $this->Alert->warning('ReportCardStatuses.noFilesToDownload');
+            return $this->controller->redirect($this->url('index'));
         } else {
             $event->stopPropagation();
             $this->Alert->warning('ReportCardStatuses.noFilesToDownload');
@@ -1314,13 +1320,21 @@ class ReportCardStatusesTable extends ControllerActionTable
         }
 
         if ($mergedCount === 0) {
-            throw new \RuntimeException('No valid PDFs to merge');
+            // POCOR-9976: tell the caller instead of throwing after the headers were sent
+            Log::warning('Merge and Download PDF: no valid PDFs to merge');
+            return false;
         }
 
+        header('Content-type: application/pdf');
+        header('Content-Disposition: inline; filename="mergedPDFReport.pdf"');
+        header('Content-Transfer-Encoding: binary');
+        header('Accept-Ranges: bytes');
         $mpdf->Output(
             $outFile ?: 'mergedPDFReport.pdf',
             'D'
         );
+
+        return true;
     }
 
 
@@ -1810,7 +1824,8 @@ class ReportCardStatusesTable extends ControllerActionTable
         $statusArray = [self::GENERATED, self::PUBLISHED];
 
         $files = $this->StudentsReportCards->find()
-            ->contain(['Students', 'ReportCards'])
+            // POCOR-9976: only the columns used below (not the template, photo or other blobs)
+            ->select([$this->StudentsReportCards->aliasField('file_name'), $this->StudentsReportCards->aliasField('file_content')])
             ->where([
                 $this->StudentsReportCards->aliasField('institution_id') => $params['institution_id'],
                 $this->StudentsReportCards->aliasField('institution_class_id') => $params['institution_class_id'],
@@ -1825,7 +1840,8 @@ class ReportCardStatusesTable extends ControllerActionTable
         if (!empty($files)) {
             $path = WWW_ROOT . 'export' . DS . 'customexcel' . DS;
             $zipName = 'ReportCards' . '_' . date('Ymd') . 'T' . date('His') . '.zip';
-            $filepath = $path . $zipName;
+            // POCOR-9976: unique name on disk, so downloads in the same second do not share one zip; the user still gets $zipName
+            $filepath = $path . bin2hex(random_bytes(8)) . '_' . $zipName;
 
             $zip = new ZipArchive;
             $zip->open($filepath, ZipArchive::CREATE);
@@ -1870,7 +1886,8 @@ class ReportCardStatusesTable extends ControllerActionTable
         $statusArray = [self::GENERATED, self::PUBLISHED];
 
         $files = $this->StudentsReportCards->find()
-            ->contain(['Students', 'ReportCards'])
+            // POCOR-9976: only the columns used below (not the template, photo or other blobs)
+            ->select([$this->StudentsReportCards->aliasField('file_name'), $this->StudentsReportCards->aliasField('file_content_pdf')])
             ->where([
                 $this->StudentsReportCards->aliasField('institution_id') => $params['institution_id'],
                 $this->StudentsReportCards->aliasField('institution_class_id') => $params['institution_class_id'],
@@ -1885,7 +1902,8 @@ class ReportCardStatusesTable extends ControllerActionTable
         if (!empty($files)) {
             $path = WWW_ROOT . 'export' . DS . 'customexcel' . DS;
             $zipName = 'ReportCards' . '_' . date('Ymd') . 'T' . date('His') . '.zip';
-            $filepath = $path . $zipName;
+            // POCOR-9976: unique name on disk, so downloads in the same second do not share one zip; the user still gets $zipName
+            $filepath = $path . bin2hex(random_bytes(8)) . '_' . $zipName;
 
             $zip = new ZipArchive;
             $zip->open($filepath, ZipArchive::CREATE);

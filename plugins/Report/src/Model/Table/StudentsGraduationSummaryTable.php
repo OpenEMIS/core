@@ -152,7 +152,7 @@ class StudentsGraduationSummaryTable extends AppTable
             ->where(array_merge($conditions, [
                 $this->aliasField('academic_period_id') => $academicPeriodId,
                 'StudentStatuses.code' => 'CURRENT',
-                'Users.status' => 1,
+                'Users.status IN' => [1, 2], //POCOR-9973: Active + Locked
             ]))
             ->group(['Institutions.id', 'EducationProgrammes.id']);
 

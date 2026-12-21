@@ -122,7 +122,10 @@ class GenerateAllReportCardsShell extends Shell
             }
             try {
                 $_now = FrozenTime::parse('now')->i18nFormat('yyyy-MM-dd HH:mm:ss');
-                $claimed = $this->ReportCardProcesses->updateAll(['status' => $this->ReportCardProcesses::RUNNING, 'modified' => $_now], [
+                // POCOR-9979: the status = NEW condition makes the claim atomic. Workers run in parallel, so another
+                // worker can select the same row first; only one UPDATE succeeds, and the loser never generates this
+                // student (two workers generating the same student created duplicate GPA rows).
+                $claimed =$this->ReportCardProcesses->updateAll(['status' => $this->ReportCardProcesses::RUNNING, 'modified' => $_now], [
                     'report_card_id' => $record['report_card_id'],
                     'institution_class_id' => $record['institution_class_id'],
                     'student_id' => $record['student_id'],
