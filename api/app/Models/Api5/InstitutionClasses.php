@@ -17,7 +17,7 @@ class InstitutionClasses extends Model
     use WebhookQueueTrait;
     protected $webhookEvents = ['created', 'updated', 'deleted'];
     // ✅ Allow mass assignment
-    protected $fillable = ['id', 'name', 'class_number', 'capacity', 'total_male_students', 'total_female_students', 'staff_id', 'institution_shift_id', 'institution_id', 'institution_unit_id', 'institution_course_id', 'academic_period_id', 'modified_user_id', 'modified', 'created_user_id', 'created', 'staff_id', 'institution_shift_id', 'institution_id', 'institution_unit_id', 'institution_course_id', 'academic_period_id', 'modified_user_id', 'created_user_id'];
+    protected $fillable = ['id', 'name', 'class_number', 'capacity', 'total_male_students', 'total_female_students', 'staff_id', 'institution_shift_id', 'institution_id', 'academic_period_id', 'modified_user_id', 'modified', 'created_user_id', 'created', 'staff_id', 'institution_shift_id', 'institution_id', 'academic_period_id', 'modified_user_id', 'created_user_id'];
     // ✅ Treat 'modified' and 'created' as timestamps
     protected $dates = ['modified', 'created'];
 
@@ -96,8 +96,6 @@ public function _swaggerPath() {}
                           @OA\Property(property="staff_id", type="integer", example=null),
                           @OA\Property(property="institution_shift_id", type="integer", example=null),
                           @OA\Property(property="institution_id", type="integer", example=null),
-                          @OA\Property(property="institution_unit_id", type="integer", example=null),
-                          @OA\Property(property="institution_course_id", type="integer", example=null),
                           @OA\Property(property="academic_period_id", type="integer", example=null),
                           @OA\Property(property="modified_user_id", type="integer", example=null),
                           @OA\Property(property="modified", type="string", format="date-time", example=null),
@@ -133,8 +131,6 @@ public function _swaggerList() {}
                      @OA\Property(property="staff_id", type="integer", example=null),
                      @OA\Property(property="institution_shift_id", type="integer", example=null),
                      @OA\Property(property="institution_id", type="integer", example=null),
-                     @OA\Property(property="institution_unit_id", type="integer", example=null),
-                     @OA\Property(property="institution_course_id", type="integer", example=null),
                      @OA\Property(property="academic_period_id", type="integer", example=null),
                      @OA\Property(property="modified_user_id", type="integer", example=null),
                      @OA\Property(property="modified", type="string", format="date-time", example=null),
@@ -208,8 +204,6 @@ public function _swaggerView() {}
                      @OA\Property(property="staff_id", type="integer", example=null),
                      @OA\Property(property="institution_shift_id", type="integer", example=null),
                      @OA\Property(property="institution_id", type="integer", example=null),
-                     @OA\Property(property="institution_unit_id", type="integer", example=null),
-                     @OA\Property(property="institution_course_id", type="integer", example=null),
                      @OA\Property(property="academic_period_id", type="integer", example=null),
                      @OA\Property(property="modified_user_id", type="integer", example=null),
                      @OA\Property(property="modified", type="string", format="date-time", example=null),

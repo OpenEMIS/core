@@ -131,56 +131,18 @@ class SingleGradeBehavior extends Behavior
             unset($secondaryStaffOptions[0]);
         }
 
-        $unitOptions = $model->getUnitId($institutionId =null,  $selectedAcademicPeriodId=null);
-        $courseOptions = $model->getCourseId($institutionId =null,  $selectedAcademicPeriodId=null);
-
-        $unitOptions = [0 => '-- '.__('Select').' --'] + $unitOptions;//POCOR-7336
-        $courseOptions = [0 => '-- '.__('Select').' --'] + $courseOptions; //POCOR-7336
         //POCOR-7680 start
         //$institutionId = $session->read('Institution.Institutions.id');
         $institutionId =  $this->_table->getBehavior('InstitutionTab')->getInstitutionID();
         $selectedAcademicPeriodId = $extra['selectedAcademicPeriodId'];
         //POCOR-7680 end
 
-        //POCOR-7803::Start
-        $configItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
-        $configItemsData = $configItems->find()->where(['type'=>'Fields for Institutions Classes Details Page'])->toArray();
-        foreach($configItemsData as $configItemsData1){
-            if(($configItemsData1['code'] == 'class_ins_unit') && ($configItemsData1['value'] == 0)){
-                $unitEnable = 0;
-            }elseif(($configItemsData1['code'] == 'class_ins_unit') && ($configItemsData1['value'] == 1)){
-                $unitEnable = 1;
-            }
-            if(($configItemsData1['code'] == 'class_ins_course') && ($configItemsData1['value'] == 0)){
-                $courseEnable = 0;
-            }elseif(($configItemsData1['code'] == 'class_ins_course') && ($configItemsData1['value'] == 1)){
-                $courseEnable = 1;
-            }
-        }
-        //POCOR-7803::End
-
-        $LabelTable = TableRegistry::getTableLocator()->get('Labels');
-        $unitname = $LabelTable->find()->where(['module_name' =>'Institutions -> Classes' , 'field_name' =>'Unit'])->first();
-        if($unitname != null){
-           $unit =  $unitname->name;
-        }
-
-        $CourseName = $LabelTable->find()->where(['module_name' =>'Institutions -> Classes' , 'field_name' =>'Course'])->first();
-        if($CourseName != null){
-           $Courses =  $CourseName->name;
-        }
         $model->field('single_grade_field', [
             'type'      => 'element',
-            'unitEnable'      => $unitEnable, //POCOR-7803
-            'courseEnable'      => $courseEnable, //POCOR-7803
-            'unitLabel'      => $unit, //POCOR-8271
-            'courseLabel'      => $Courses, //POCOR-8271
             'element'   => 'Institution.Classes/single_grade',
             'data'      => [    'numberOfClasses'   => $numberOfClasses,
                                 // 'staffOptions'      => $model->getStaffOptions($institutionId, 'add', $selectedAcademicPeriodId,0, $institutionShiftId,$homeTeacher),
                                 'staffOptions'      => $model->getStaffOptions($institutionId, 'add', $selectedAcademicPeriodId,0),
-                                'unitOptions'       => $unitOptions,
-                                'courseOptions'     => $courseOptions,
                                 'existedClasses'    => $model->getExistedClasses($institutionId, $selectedAcademicPeriodId, $selectedEducationGradeId),
                                 'grade'             => $grade,
                                 'secondaryStaffAttr' => [
@@ -199,8 +161,6 @@ class SingleGradeBehavior extends Behavior
         $model->fields['classes_secondary_staff']['visible'] = false;
         $model->fields['classes_secondary_staff']['type'] = 'hidden';
         $model->fields['total_male_students']['visible'] = false;
-        $model->fields['institution_unit_id']['type'] = 'hidden';
-        $model->fields['institution_course_id']['visible'] = false;
         $model->fields['total_female_students']['visible'] = false;
         $model->setFieldOrder([
             'academic_period_id', 'education_grade', 'institution_shift_id', 'class_number', 'number_of_classes', 'capacity', 'single_grade_field'

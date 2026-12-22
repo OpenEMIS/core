@@ -100,12 +100,14 @@ class InstitutionAssessmentArchivesTable extends ControllerActionTable
     {
         $this->field('class_number', ['visible' => false]);
         $this->field('staff_id', ['visible' => false]);
-        $this->field('institution_unit_id', ['visible' => false]);//POCOR-6863
-        $this->field('institution_course_id', ['visible' => false]);//POCOR-6863
         $this->field('institution_shift_id', ['visible' => false]);
         $this->field('capacity', ['visible' => true]);
         $this->field('total_male_students', ['visible' => false]);
         $this->field('total_female_students', ['visible' => false]);
+        // POCOR-9861: column kept (historical data retained), but must stay explicitly
+        // hidden -- ControllerActionBehavior auto-shows any undeclared DB column.
+        $this->field('institution_unit_id', ['visible' => false]);
+        $this->field('institution_course_id', ['visible' => false]);
 
         // Start POCOR-5188
         $is_manual_exist = $this->getManualUrl('Institutions', 'Student Assessment Archive', 'Students');

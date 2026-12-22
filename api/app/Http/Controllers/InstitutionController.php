@@ -603,8 +603,6 @@ class InstitutionController extends Controller
      *                         @OA\Property(property="staff_id", type="integer", nullable=true, example=null),
      *                         @OA\Property(property="institution_shift_id", type="integer", example=1),
      *                         @OA\Property(property="institution_id", type="integer", example=1),
-     *                         @OA\Property(property="institution_unit_id", type="integer", nullable=true, example=null),
-     *                         @OA\Property(property="institution_course_id", type="integer", nullable=true, example=null),
      *                         @OA\Property(property="academic_period_id", type="integer", example=10),
      *                         @OA\Property(property="modified_user_id", type="integer", nullable=true, example=null),
      *                         @OA\Property(property="modified", type="string", format="date-time", nullable=true, example=null),
@@ -723,8 +721,6 @@ class InstitutionController extends Controller
      *                         @OA\Property(property="staff_id", type="integer", nullable=true, example=null),
      *                         @OA\Property(property="institution_shift_id", type="integer", example=1),
      *                         @OA\Property(property="institution_id", type="integer", example=1),
-     *                         @OA\Property(property="institution_unit_id", type="integer", nullable=true, example=null),
-     *                         @OA\Property(property="institution_course_id", type="integer", nullable=true, example=null),
      *                         @OA\Property(property="academic_period_id", type="integer", example=10),
      *                         @OA\Property(property="modified_user_id", type="integer", nullable=true, example=null),
      *                         @OA\Property(property="modified", type="string", format="date-time", nullable=true, example=null),
@@ -821,8 +817,6 @@ class InstitutionController extends Controller
      *                 @OA\Property(property="staff_id", type="integer", example=575),
      *                 @OA\Property(property="institution_shift_id", type="integer", example=5),
      *                 @OA\Property(property="institution_id", type="integer", example=6),
-     *                 @OA\Property(property="institution_unit_id", type="integer", nullable=true, example=null),
-     *                 @OA\Property(property="institution_course_id", type="integer", nullable=true, example=null),
      *                 @OA\Property(property="academic_period_id", type="integer", example=10),
      *                 @OA\Property(property="modified_user_id", type="integer", example=2),
      *                 @OA\Property(property="modified", type="string", example="2018-03-30 23:48:00"),
@@ -6983,18 +6977,6 @@ class InstitutionController extends Controller
      *                  property="institution_shift_id",
      *                  type="integer",
      *                  example=279
-     *              ),
-     *              @OA\Property(
-     *                  property="institution_unit_id",
-     *                  type="integer",
-     *                  nullable=true,
-     *                  example=null
-     *              ),
-     *              @OA\Property(
-     *                  property="institution_course_id",
-     *                  type="integer",
-     *                  nullable=true,
-     *                  example=null
      *              ),
      *              @OA\Property(
      *                  property="academic_period_id",
