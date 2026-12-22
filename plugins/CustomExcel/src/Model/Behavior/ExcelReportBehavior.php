@@ -223,19 +223,50 @@ class ExcelReportBehavior extends Behavior
 
         if (!empty($params['student_id'])) {
             //Log::debug('@ExcelReportBehavior::renderExcelTemplate handling PDF for student_id=' . $params['student_id']); //[TEMP-LOG]
-            $pdfFilePath = WWW_ROOT . $this->getConfig('folder') . DS . $this->getConfig('subfolder') . DS . $this->getConfig('filename') . '_' . $params['student_id'] . '.txt';
-            $pdfFileContent = file_get_contents($pdfFilePath);
+            // POCOR-9978: must match the filename savePDF() builds (scoped by report_card_id as
+            // well as student_id -- see the comment there for why).
+            $pdfFilePath = WWW_ROOT . $this->getConfig('folder') . DS . $this->getConfig('subfolder') . DS . $this->getConfig('filename') . '_' . $params['report_card_id'] . '_' . $params['student_id'] . '.txt';
+            // POCOR-9978: savePDF() only writes this file when the converter actually returned
+            // content, so a missing file means conversion failed. file_get_contents() on a missing
+            // path returns false -- that used to be stored as file_content_pdf with status Generated
+            // regardless, so the card looked complete, had no usable PDF, was silently skipped by
+            // Merge/Download, and nothing surfaced the failure. The length/signature check below
+            // also rejects a non-empty but corrupt/truncated result (missing %PDF header, or under
+            // 100 bytes -- the same floor mergeAnddownloadAllPdf() already uses to treat a PDF as
+            // unusable).
+            $pdfFileContent = file_exists($pdfFilePath) ? file_get_contents($pdfFilePath) : false;
             //Log::debug('@ExcelReportBehavior::renderExcelTemplate PDF content size=' . strlen($pdfFileContent) . ' bytes'); //[TEMP-LOG]
 
             $StudentsReportCards = TableRegistry::getTableLocator()->get('Institution.InstitutionStudentsReportCards');
-            // save Pdf file
-            $updateResult = $StudentsReportCards->updateAll([
-                'file_content_pdf' => $pdfFileContent,
-                'status' => 3//POCOR-7530
-            ], $params);
+
+            $isValidPdf = $pdfFileContent !== false
+                && strlen($pdfFileContent) >= 100
+                && strncmp($pdfFileContent, '%PDF', 4) === 0;
+
+            if ($isValidPdf) {
+                // save Pdf file
+                $updateResult = $StudentsReportCards->updateAll([
+                    'file_content_pdf' => $pdfFileContent,
+                    'status' => $StudentsReportCards::GENERATED //POCOR-7530
+                ], $params);
+            } else {
+                Log::error(sprintf(
+                    'POCOR-9978: no valid PDF produced for report_card_id=%s, student_id=%s, institution_id=%s, institution_class_id=%s -- marking card as Error instead of Generated',
+                    $params['report_card_id'] ?? 'N/A',
+                    $params['student_id'] ?? 'N/A',
+                    $params['institution_id'] ?? 'N/A',
+                    $params['institution_class_id'] ?? 'N/A'
+                ));
+                $updateResult = $StudentsReportCards->updateAll([
+                    'file_content_pdf' => null,
+                    'status' => $StudentsReportCards::ERROR
+                ], $params);
+            }
             //Log::debug('@ExcelReportBehavior::renderExcelTemplate updated InstitutionStudentsReportCards with PDF, affected rows=' . $updateResult); //[TEMP-LOG]
 
-            $this->deleteFile($pdfFilePath);
+            if (file_exists($pdfFilePath)) {
+                $this->deleteFile($pdfFilePath);
+            }
             //Log::debug('@ExcelReportBehavior::renderExcelTemplate deleted PDF temp file'); //[TEMP-LOG]
         } else {
             //Log::debug('@ExcelReportBehavior::renderExcelTemplate no student_id, skipping PDF'); //[TEMP-LOG]
