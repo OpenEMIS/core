@@ -57,7 +57,7 @@ class InstitutionSubjectsTable extends AppTable  {
         $InstitutionSubjectStudents = $this->getDynamicTableInstance('institution_subject_students');
 
         $total_condition = array_merge(
-            $this->getCountedStudentConditions($InstitutionSubjectStudents, $academicPeriodId), //POCOR-9975
+            $this->getCountedStudentConditions($InstitutionSubjectStudents, $academicPeriodId), //POCOR-9981
             [$InstitutionSubjectStudents->aliasField('academic_period_id = ') . (int)$academicPeriodId]
         );
         $filterInstitutionIds = $this->parseFilterInstitutionIds($institutionId);
@@ -189,11 +189,12 @@ class InstitutionSubjectsTable extends AppTable  {
 
 
     /**
-     * POCOR-9975: which subject students the report counts - same rule as the
-     * Subjects page (InstitutionSubjectStudentsTable::getEnrolledCountBySubject()) and
-     * Classes (POCOR-9908 / POCOR-9973). The report previously counted only
-     * student_status_id = 1 (Enrolled) and dropped subjects with 0 students, so past
-     * academic years - where students are Promoted / Graduated / Repeated - came out blank.
+     * POCOR-9981: which subject students the report counts - same rule as the
+     * Subjects page (POCOR-9975, InstitutionSubjectStudentsTable::getEnrolledCountBySubject())
+     * and Classes (POCOR-9908 / POCOR-9973). The report previously counted only
+     * student_status_id = 1 (Enrolled). Because the query keeps only subject/class rows
+     * with total_students > 0, every past-year row (students Promoted / Graduated /
+     * Repeated) was filtered out and the report came out blank. That filter is kept.
      *  - Current academic period: subject row CURRENT + account Active or Locked
      *    + a CURRENT institution_students record for the same institution / period / grade.
      *  - Past academic periods: subject row CURRENT, PROMOTED, GRADUATED or REPEATED.
