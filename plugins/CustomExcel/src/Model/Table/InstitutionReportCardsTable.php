@@ -6022,6 +6022,7 @@ class InstitutionReportCardsTable extends AppTable
                                             ) working_days
                                             WHERE calendar_events.academic_period_id = " . $params['academic_period_id'] . "
                                             AND calendar_events.institution_id = -1
+                                            AND " . \App\Model\Table\CalendarsTable::systemEventShiftCondition('calendar_events', $params['institution_id']) . "
                                             AND DAYOFWEEK(calendar_event_dates.date) BETWEEN working_days.first_day_of_week + 1 AND working_days.first_day_of_week + days_per_week")->fetch('assoc');
 
             $count = !empty($PublicHolidaysData['holidays']) ? $PublicHolidaysData['holidays'] : " 0";

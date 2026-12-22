@@ -1802,7 +1802,8 @@ class ReportCardsTable extends AppTable
                 INNER JOIN calendar_events ON calendar_events.id = calendar_event_dates.calendar_event_id
                 INNER JOIN calendar_types ON calendar_types.id = calendar_events.calendar_type_id
                 WHERE calendar_event_dates.date BETWEEN :start_date AND :end_date
-                AND calendar_events.institution_id IN (-1, :institution_id)",
+                AND calendar_events.institution_id IN (-1, :institution_id)
+                AND " . \App\Model\Table\CalendarsTable::institutionEventsCondition('calendar_events', $params['institution_id']),
                 ['start_date' => $startDate, 'end_date' => $endDate, 'institution_id' => $params['institution_id']]
             )->fetchAll('assoc');
 

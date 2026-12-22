@@ -332,12 +332,14 @@ class AttendanceRepository extends Controller
                                         AND calendar_events.institution_shift_id = institution_shifts.shift_option_id 
                                 INNER JOIN calendar_types ON calendar_types.id = calendar_events.calendar_type_id
                                 INNER JOIN institution_shift_periods ON institution_shift_periods.institution_shift_period_id = institution_shifts.id 
-                                WHERE calendar_event_dates.date = '" . $date . "' AND calendar_types.is_attendance_required = 0";
+                                WHERE calendar_event_dates.date = ? AND calendar_types.is_attendance_required = 0
+                                AND institution_shifts.institution_id = ?"; // POCOR-9967: only this institution's closed periods
 
-                            $result = DB::select($sql);
+                            $result = DB::select($sql, [$date, (int)$institutionId]);
                             $closedPeriods = [];
-                            foreach ($result as $data) {
-                                $closedPeriods[] = $data['period_id'];
+                            foreach ($result as $row) {
+                                // POCOR-9967: DB::select returns objects
+                                $closedPeriods[] = is_object($row) ? $row->period_id : $row['period_id'];
                             }
                         }
                     }
@@ -380,18 +382,28 @@ class AttendanceRepository extends Controller
     public function isSchoolClosed($date, $institutionId)
     {
         try {
-            $findInstitutions = [-1];
-            if (!is_null($institutionId)) {
-                $findInstitutions[] = $institutionId;
-            }
-
-
+            // POCOR-9967: "All Institutions" (-1) events count only for an institution running the event's shift
+            // (calendar_events.institution_shift_id holds a shift option). Kept for every institution when the
+            // event has no shift or the institution has no shift in the event's academic period.
             $dateEvents = CalendarEventDate::with(
-                        'calendarEvent', 
+                        'calendarEvent',
                         'calendarEvent.calendarType'
                     )
-                    ->whereHas('calendarEvent', function ($q) use($institutionId){
-                        $q->whereIn('institution_id', $findInstitutions);
+                    ->whereHas('calendarEvent', function ($q) use ($institutionId) {
+                        if (is_null($institutionId)) {
+                            $q->where('calendar_events.institution_id', -1);
+                            return;
+                        }
+                        $id = (int)$institutionId;
+                        $instShifts = "SELECT 1 FROM institution_shifts ics"
+                            . " WHERE ics.academic_period_id = calendar_events.academic_period_id"
+                            . " AND (ics.institution_id = $id OR ics.location_institution_id = $id)";
+                        $q->whereRaw(
+                            "(calendar_events.institution_id = $id OR (calendar_events.institution_id = -1 AND ("
+                            . "calendar_events.institution_shift_id IS NULL OR calendar_events.institution_shift_id = 0"
+                            . " OR EXISTS ($instShifts AND ics.shift_option_id = calendar_events.institution_shift_id)"
+                            . " OR NOT EXISTS ($instShifts))))"
+                        );
                     })
                     ->where('date', $date)
                     ->get()
