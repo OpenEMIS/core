@@ -62,6 +62,8 @@ class FormulaValueCache
     private array $columnHash = [];
     /** @var array<string, array<int, array{int, string}>> per "sheet|col": [row, content] of every cell */
     private array $columnCells = [];
+    /** POCOR-9966: readWorkbook() done (sheetsReadBy) */
+    private bool $workbookRead = false;
 
     public function __construct(Spreadsheet $spreadsheet)
     {
@@ -237,10 +239,13 @@ class FormulaValueCache
         return $removed;
     }
 
-    private function readWorkbook(): void
+    private function readWorkbook(?array $onlySheets = null): void
     {
         foreach ($this->spreadsheet->getWorksheetIterator() as $sheet) {
             $title = $sheet->getTitle();
+            if ($onlySheets !== null && !isset($onlySheets[$title])) {
+                continue; // POCOR-9966: see sheetsReadBy()
+            }
             $collection = $sheet->getCellCollection();
             foreach ($collection->getCoordinates() as $coord) {
                 $cell = $collection->get($coord);
@@ -371,6 +376,35 @@ class FormulaValueCache
         $sheet = $this->spreadsheet->getSheetByName($title);
 
         return $sheet === null ? null : $sheet->getTitle();
+    }
+
+    /**
+     * POCOR-9966: the titles of the sheets a formula cell's value depends on, through other formulas too
+     * (used by PrintedSheetsXlsxWriter::printedResults). Null when that is unknown or the cell is not a formula.
+     *
+     * Only the formulas of $followSheets are read (all sheets when null): a reference into another sheet is still
+     * reported, but not followed further, which is enough to tell whether a cell reads any sheet outside them.
+     *
+     * @param string $cellKey "sheet title!coordinate"
+     * @param array<string, true>|null $followSheets titles of the sheets whose formulas are followed
+     * @return array<string, true>|null
+     */
+    public function sheetsReadBy(string $cellKey, ?array $followSheets = null): ?array
+    {
+        if (!$this->workbookRead) {
+            $this->readWorkbook($followSheets);
+            $this->workbookRead = true;
+        }
+        $closure = $this->cellClosure($cellKey);
+        if ($closure === null) {
+            return null;
+        }
+        $sheets = [];
+        foreach (array_keys($closure) as $colKey) {
+            $sheets[substr($colKey, 0, (int)strrpos($colKey, '|'))] = true; // "sheet|col"; the title may hold '|'
+        }
+
+        return $sheets;
     }
 
     /**

@@ -877,19 +877,29 @@ class ExcelReportBehavior extends Behavior
         // Now that XLSX is safely saved — create copy for PDF
         $pdfSpreadsheet = IOFactory::load($filepath);
 
-        if ($format === 'pdf' || !empty($student_id)) {
-            $this->applyFormulaValueCache($pdfSpreadsheet, $report_card_id);
-            $this->savePDF($pdfSpreadsheet, $filepath, $student_id, $report_card_id);
+        // POCOR-9966: the PDF printer hands over the printed sheets' results it calculates (see capturePrintedResults)
+        $this->printedResults = null;
+        $this->printedResultsSheetCount = null;
+        $this->printedResultsTarget = $this->getConfig('preCalculateFormulas') ? null : $objSpreadsheet;
+        try {
+            if ($format === 'pdf' || !empty($student_id)) {
+                $this->applyFormulaValueCache($pdfSpreadsheet, $report_card_id);
+                $this->savePDF($pdfSpreadsheet, $filepath, $student_id, $report_card_id);
+            }
+            $printedResults = $this->printedResults;
+            $printedSheetCount = $this->printedResultsSheetCount;
+        } finally {
+            // never left set for a later call (e.g. if the PDF throws)
+            $this->printedResultsTarget = null;
+            $this->printedResults = null;
+            $this->printedResultsSheetCount = null;
         }
-        $writer = IOFactory::createWriter($objSpreadsheet, 'Xlsx');
-        $writer->setPreCalculateFormulas((bool)$this->getConfig('preCalculateFormulas')); // POCOR-9965: see above
-        if (!$this->getConfig('preCalculateFormulas')) {
-            // POCOR-9965: this is the file users download. Without pre-calculation the writer stores 0 as every
-            // formula's result, and LibreOffice (default settings) shows those zeros. With no stored result at all,
-            // Excel and LibreOffice calculate each formula when the file is opened.
-            $writer->setOffice2003Compatibility(true);
+        if ($this->getConfig('preCalculateFormulas')) {
+            $writer = IOFactory::createWriter($objSpreadsheet, 'Xlsx');
+            $writer->save($filepath);
+        } else {
+            $this->saveDownloadXlsx($objSpreadsheet, $filepath, $printedResults, $printedSheetCount);
         }
-        $writer->save($filepath);
         // Cleanup
         $objSpreadsheet->disconnectWorksheets();
         $pdfSpreadsheet->disconnectWorksheets();
@@ -907,16 +917,7 @@ class ExcelReportBehavior extends Behavior
             return;
         }
         try {
-            // the sheets savePDF() prints: report_cards.pdf_page_number, -1 or unset = all
-            $printed = $pdfSpreadsheet->getSheetCount();
-            $reportCard = TableRegistry::getTableLocator()->get('ReportCard.ReportCards')->find()
-                ->select(['pdf_page_number'])
-                ->where(['id' => $report_card_id])
-                ->disableHydration()
-                ->first();
-            if (!empty($reportCard) && (int)$reportCard['pdf_page_number'] > 0) {
-                $printed = (int)$reportCard['pdf_page_number'];
-            }
+            $printed = $this->printedSheetCount($pdfSpreadsheet, $report_card_id);
             $start = microtime(true);
             $stats = (new FormulaValueCache($pdfSpreadsheet))->apply($printed, 'report_card_' . (int)$report_card_id);
             Log::write('debug', sprintf('POCOR-9966 formula cache, report card %d: %d group(s) reused (%d cells), %d stored, %.1fs',
@@ -924,6 +925,58 @@ class ExcelReportBehavior extends Behavior
         } catch (\Throwable $e) {
             Log::write('error', 'POCOR-9966 formula cache skipped: ' . $e->getMessage());
         }
+    }
+
+    /**
+     * POCOR-9966: the number of sheets savePDF() prints: report_cards.pdf_page_number, or all when it is -1 or unset.
+     */
+    private function printedSheetCount($spreadsheet, $report_card_id): int
+    {
+        $printed = $spreadsheet->getSheetCount();
+        if (empty($report_card_id)) {
+            return $printed;
+        }
+        $reportCard = TableRegistry::getTableLocator()->get('ReportCard.ReportCards')->find()
+            ->select(['pdf_page_number'])
+            ->where(['id' => $report_card_id])
+            ->disableHydration()
+            ->first();
+        if (!empty($reportCard) && (int)$reportCard['pdf_page_number'] > 0) {
+            $printed = min((int)$reportCard['pdf_page_number'], $printed);
+        }
+        return $printed;
+    }
+
+    /**
+     * POCOR-9966: save the xlsx users download when 'preCalculateFormulas' is off (report cards).
+     *
+     * Excel opens downloaded files in Protected View, which shows only the results stored in the file and does not
+     * calculate. The file used to be saved with no stored results, so Total, Grade, etc. were blank until "Enable
+     * Editing" was clicked. Now the printed sheets store the results the PDF printer calculated ($printedResults,
+     * see PdfReportTrait::capturePrintedResults()), so the file shows what the PDF shows and nothing is calculated
+     * again. Other sheets, such as the large ranking sheet, are calculated when the file is opened for editing.
+     * Without results (no PDF made, or the hand-over failed) the file is saved as before, without stored results:
+     * calculating here would cost what the speed-up saved.
+     */
+    private function saveDownloadXlsx($objSpreadsheet, $filepath, ?array $printedResults, ?int $printedSheetCount): void
+    {
+        if (!empty($printedResults) && !empty($printedSheetCount)) {
+            try {
+                // exactly the sheets the PDF printer calculated
+                $writer = new PrintedSheetsXlsxWriter($objSpreadsheet, $printedSheetCount);
+                $writer->usePrintedResults($printedResults);
+                $writer->save($filepath);
+                return;
+            } catch (\Throwable $e) {
+                Log::write('error', 'POCOR-9966 report card xlsx saved without calculated values: ' . $e->getMessage());
+                unset($e);
+            }
+        }
+        $writer = IOFactory::createWriter($objSpreadsheet, 'Xlsx');
+        $writer->setPreCalculateFormulas(false);
+        // no stored result at all (rather than 0), so Excel and LibreOffice calculate each formula on opening
+        $writer->setOffice2003Compatibility(true);
+        $writer->save($filepath);
     }
 
     public function deleteFile($filepath)

@@ -23,6 +23,36 @@ trait PdfReportTrait
     const PRINTER_MPDF = 1;
     const PRINTER_LIBREOFFICE = 2;
     const PRINTER_EXTERNAL = 3; // POCOR-9336 end
+
+    // POCOR-9966: when set (by ExcelReportBehavior::saveFile), the printers hand the printed sheets' results to
+    // $printedResults once they have calculated them; see capturePrintedResults()
+    private ?Spreadsheet $printedResultsTarget = null;
+    private ?array $printedResults = null;
+    private ?int $printedResultsSheetCount = null; // how many leading sheets the printer calculated
+
+    /**
+     * POCOR-9966: keep the results of the printed sheets just calculated for the PDF, for the downloaded xlsx
+     * (ExcelReportBehavior::saveDownloadXlsx). Called right after each printer calculated $calculated, so the values
+     * come from its calculation cache and nothing is calculated again; the xlsx then shows exactly what the PDF shows.
+     * $calculated is the workbook the printer calculated: the PDF copy itself, or (LibreOffice / external printer
+     * with fewer printed sheets) a new workbook holding only the printed sheets.
+     */
+    private function capturePrintedResults(Spreadsheet $calculated, ?int $printedSheets): void
+    {
+        if ($this->printedResultsTarget === null) {
+            return;
+        }
+        try {
+            $count = min($printedSheets ?? $calculated->getSheetCount(), $calculated->getSheetCount());
+            $this->printedResults = PrintedSheetsXlsxWriter::printedResults($this->printedResultsTarget, $calculated, $count);
+            $this->printedResultsSheetCount = $count;
+        } catch (\Throwable $e) {
+            Log::write('error', 'POCOR-9966 printed sheet results not kept: ' . $e->getMessage());
+            unset($e);
+            $this->printedResults = null;
+            $this->printedResultsSheetCount = null;
+        }
+    }
     private $currentWorksheet = null;
     private $currentWorksheetIndex = 0;
 
@@ -669,6 +699,7 @@ trait PdfReportTrait
         switch ($printer) {
             case self::PRINTER_MPDF:
                 $pdfContent = $this->printPdfViaMpdf($objSpreadsheet, $filepath, $sheetCount, $student_id);
+                $this->capturePrintedResults($objSpreadsheet, $sheetCount); // POCOR-9966
                 break;
             case self::PRINTER_LIBREOFFICE:
                 $pdfContent = $this->printPdfViaLibreOffice($objSpreadsheet, $filepath, $sheetCount);
@@ -1132,6 +1163,7 @@ trait PdfReportTrait
             }
 
             $objWriter->save($sheetPath);
+            $this->capturePrintedResults($objWriter->getSpreadsheet(), $sheetCount); // POCOR-9966
 
             $client = new \GuzzleHttp\Client();
             $multipart = [
@@ -1277,6 +1309,8 @@ trait PdfReportTrait
             $writer = IOFactory::createWriter($ss, 'Xlsx');
 // $writer->setPreCalculateFormulas(false); // enable if formula calc causes issues
             $writer->save($xlsxPath);
+            // POCOR-9966: before the disconnect below, which empties $ss
+            $this->capturePrintedResults($ss, $sheetCount === null ? null : max(1, $sheetCount));
 
 // (Optional) free memory if you’re going to build a PDF next
             $ss->disconnectWorksheets();
