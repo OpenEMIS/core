@@ -25,7 +25,26 @@ class ReportCardProcessesTable extends ControllerActionTable
     CONST COMPLETED = 3;
     CONST PUBLISHED = 4;
     CONST ERROR = -1; //POCOR-6788
+
+    // POCOR-9966: a row still RUNNING this long after its worker last updated it has no live worker any more.
+    // Longer than the 30 minutes after which the Generate button kills a worker, so a live worker is never caught.
+    const STALE_RUNNING_MINUTES = 40;
     //POCOR-7989 end
+
+    // POCOR-9966: default for 'ReportCards.maxWorkersPerServer' (config/app.php); see maxWorkers()
+    const DEFAULT_MAX_WORKERS = 3;
+
+    /**
+     * POCOR-9966: most report card workers (GenerateAllReportCards) running at once.
+     * Generate / Generate All and the Automate shell start a new worker only while fewer than this are running, and
+     * a new worker stops before taking a student when this many older ones already run on its server.
+     * Set it with 'ReportCards.maxWorkersPerServer' in app_local.php (default in config/app.php).
+     * At least 1: 0 or less would stop all report card generation.
+     */
+    public static function maxWorkers(): int
+    {
+        return max(1, (int)\Cake\Core\Configure::read('ReportCards.maxWorkersPerServer', self::DEFAULT_MAX_WORKERS));
+    }
 
 
     public function initialize(array $config): void
@@ -226,10 +245,8 @@ class ReportCardProcessesTable extends ControllerActionTable
         $timeZone = $ConfigItems->value("time_zone");
         date_default_timezone_set($timeZone);//POCOR-7067 Ends
 
-        $ReportCardProcessesTable = TableRegistry::getTableLocator()->get('ReportCard.ReportCardProcesses');
-        $entitydata = $ReportCardProcessesTable->find('all', ['conditions' => [
-            'status' => '2' //POCOR-7989 start
-        ]])->where([$ReportCardProcessesTable->aliasField('modified IS NOT NULL')])->toArray();
+        // POCOR-9966: report cards whose worker is gone are marked as errors (see markStaleRunningAsError())
+        $this->markStaleRunningAsError();
 
         //POCOR-9228[START]
         // foreach ($entitydata as $keyy => $entity) {
@@ -257,24 +274,7 @@ class ReportCardProcessesTable extends ControllerActionTable
         //     }//POCOR-6841 ends
         // }
 
-        foreach ($entitydata as $keyy => $entity) {
-            $now = new DateTime();
-            $currentDateTime = $now->format('Y-m-d H:i:s');
-            $c_timestap = strtotime($currentDateTime);
-            $modifiedDate = $entity->modified->timezone($timeZone)->format('Y-m-d H:i:s');
-            if ($entity->status == 2) {
-                $currentTimeZone = new DateTime();
-                $modifiedDate = ($modifiedDate === null) ? $currentTimeZone : $modifiedDate;
-                $m_timestap = strtotime($modifiedDate);
-                $interval = abs($c_timestap - $m_timestap);
-                $diff_mins = round($interval / 60);
-                if ($diff_mins > 30) {
-                    $entity->status = self::ERROR;
-                    $entity->modified = $currentTimeZone;
-                    $ReportCardProcessesTable->save($entity);
-                }
-            }
-        }
+        // POCOR-9966: the row-by-row check that was here is now markStaleRunningAsError(), called above
         //POCOR-9228[END]
         $extra['elements']['controls'] = ['name' => 'ReportCard.controls', 'data' => [], 'options' => [], 'order' => 1];
         //  //END:POCOR-6785
@@ -447,4 +447,69 @@ class ReportCardProcessesTable extends ControllerActionTable
     }
 
     //POCOR-7319 ends
+
+    /**
+     * POCOR-9966: mark report cards whose worker is gone as errors, so they can be generated again.
+     *
+     * A row is stale when it is RUNNING and its 'modified' (stamped by the worker when it took the row, in the
+     * system time zone) is more than STALE_RUNNING_MINUTES in the past. Rows with no 'modified' and rows dated in
+     * the future (e.g. stamped in UTC by an external script) are left alone: their age is unknown.
+     * The student's report card is set to error only while it is still New or In progress, so a card that was
+     * generated or published in the meantime is never touched.
+     *
+     * Used by GenerateAllReportCardsShell and by the Report Cards status and Processes pages. Replaces the pages'
+     * row-by-row check, which loaded every row on each page view and also marked live workers (over 30 minutes
+     * either side of now) as errors.
+     *
+     * @param int|null $institutionId Only this institution's rows; null for all institutions.
+     * @param int $limit Most rows handled in one call.
+     * @return int Number of report cards marked as errors.
+     */
+    public function markStaleRunningAsError(?int $institutionId = null, int $limit = 1000): int
+    {
+        // The rule itself is in StaleRunningReportCards, where it is unit tested.
+        $marked = \ReportCard\Model\StaleRunningReportCards::mark(
+            $this,
+            TableRegistry::getTableLocator()->get('Institution.InstitutionStudentsReportCards'),
+            new DateTime(),
+            self::STALE_RUNNING_MINUTES,
+            $institutionId,
+            $limit
+        );
+        if ($marked > 0) {
+            Log::write('debug', 'POCOR-9966: marked ' . $marked . ' report card(s) RUNNING for over '
+                . self::STALE_RUNNING_MINUTES . ' minutes as errors');
+        }
+
+        return $marked;
+    }
+
+    /**
+     * POCOR-9966: called by a worker after its render, with the row it took and the 'modified' stamp it wrote when
+     * taking it. If the render did not finish the report card (it failed, or returned without saving), the row is
+     * set to Error now (the student's card too), or back to New when Generate was clicked while it ran, instead of
+     * showing "In progress" until the 40-minute rule. Rows already finished or changed by anyone else are left alone.
+     * The rule itself is in StaleRunningReportCards::settleUnfinished(), where it is unit tested.
+     *
+     * @param array $record The claimed queue row (keys, institution_id, academic_period_id, education_grade_id).
+     * @param string $claimedAt The 'modified' value written when the row was taken (Y-m-d H:i:s).
+     * @return string StaleRunningReportCards::RESULT_ERROR, RESULT_QUEUED_AGAIN or RESULT_NONE.
+     */
+    public function settleUnfinished(array $record, string $claimedAt): string
+    {
+        $result = \ReportCard\Model\StaleRunningReportCards::settleUnfinished(
+            $this,
+            TableRegistry::getTableLocator()->get('Institution.InstitutionStudentsReportCards'),
+            $record,
+            $claimedAt,
+            new DateTime()
+        );
+        if ($result !== \ReportCard\Model\StaleRunningReportCards::RESULT_NONE) {
+            Log::write('debug', 'POCOR-9966: report card ' . $record['report_card_id'] . ' student ' . $record['student_id']
+                . ' was not generated; ' . ($result === \ReportCard\Model\StaleRunningReportCards::RESULT_ERROR
+                    ? 'marked as error' : 'queued again (requested again while it ran)'));
+        }
+
+        return $result;
+    }
 }

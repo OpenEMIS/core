@@ -470,6 +470,21 @@ return [
     'STYLE_GUIDE' => define('STYLE_GUIDE', 'angular/main/styles'),
     'BUILD_STYLE' => define('BUILD_STYLE', 'angular/main/newStyles'),
 
+    /*
+     * POCOR-9966: report card generation.
+     * maxWorkersPerServer: most report card workers (GenerateAllReportCards) running at once. Generate, Generate All
+     * and the Automate shell start a worker only while fewer than this are running, and a worker stops before taking
+     * a student when this many older ones already run on its server. Each worker uses one CPU core; the first
+     * student of a school uses the most memory (it calculates the template's ranking sheet in full).
+     * Default 3. Raise it per site in app_local.php only, to at most the number of free CPU cores, after checking
+     * the server's memory with that many workers. Not read from an environment variable: workers are started from
+     * cron and the shell and do not get the web server's environment (see POCOR-9719 in bootstrap.php), so they
+     * would keep a different limit from the Generate button.
+     */
+    'ReportCards' => [
+        'maxWorkersPerServer' => 3,
+    ],
+
     'Application' => [
         'public' => [
             'key' => @file_get_contents(CONFIG . 'public.key')

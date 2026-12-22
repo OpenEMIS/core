@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- POCOR-9966: ReportCard unit tests. They use an in-memory SQLite database (pdo_sqlite), not the application's.
+     Run from this folder: php ../../vendor/phpunit/phpunit/phpunit -c phpunit.xml.dist -->
+<phpunit colors="true" bootstrap="tests/bootstrap.php">
+    <testsuites>
+        <testsuite name="ReportCard">
+            <directory>tests/TestCase</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>
