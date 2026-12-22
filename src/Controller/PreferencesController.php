@@ -59,12 +59,9 @@ class PreferencesController extends AppController {
 		if ($buttons) {
 			unset($buttons['back'], $buttons['remove']); //dd($buttons);
 			if (isset($buttons['edit']['url'])) {
-				$buttons['edit']['url'] = [
-					'plugin' => false,
-					'controller' => 'Preferences',
-					'action' => 'edit',
-					$this->request->getParam('pass.0')
-				];
+				//POCOR-9962: path string, not a route array - the generic '/:controller/:action/*'
+				// route (pass => ['key']) drops positional args, leaving '/Preferences/edit' with no id
+				$buttons['edit']['url'] = '/Preferences/edit/' . $this->request->getParam('pass.0');
 			}
 			$this->set('toolbarButtons', $buttons); 
 		}

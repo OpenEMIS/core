@@ -1170,7 +1170,7 @@ class ControllerActionComponent extends Component
 
             // Event: viewAfterAction
             $this->debug(__METHOD__, ': Event -> ControllerAction.Model.view.afterAction');
-            $event = $this->dispatchEvent($this->model, 'ControllerAction.Model.view.afterAction', null, [$entity]);
+            $event = $this->dispatchEvent($this->model, 'ControllerAction.Model.view.afterAction', null, [$entity, new ArrayObject([])]); //POCOR-9962: handlers (OpenEmisBehavior) require $extra
             if ($event->isStopped()) {
                 return $event->getResult();
             }
@@ -1344,7 +1344,7 @@ class ControllerActionComponent extends Component
 
         // Event: addAfterAction
         $this->debug(__METHOD__, ': Event -> ControllerAction.Model.add.afterAction');
-        $event = $this->dispatchEvent($this->model, 'ControllerAction.Model.add.afterAction', null, [$entity]);
+        $event = $this->dispatchEvent($this->model, 'ControllerAction.Model.add.afterAction', null, [$entity, new ArrayObject([])]); //POCOR-9962: handlers (OpenEmisBehavior) require $extra
         if ($event->isStopped()) {
             return $event->getResult();
         }
@@ -1530,7 +1530,7 @@ class ControllerActionComponent extends Component
 
             // Event: editAfterAction
             $this->debug(__METHOD__, ': Event -> ControllerAction.Model.edit.afterAction');
-            $event = $this->dispatchEvent($this->model, 'ControllerAction.Model.edit.afterAction', null, [$entity]);
+            $event = $this->dispatchEvent($this->model, 'ControllerAction.Model.edit.afterAction', null, [$entity, new ArrayObject([])]); //POCOR-9962: handlers (OpenEmisBehavior) require $extra
             if ($event->isStopped()) {
                 return $event->getResult();
             }
