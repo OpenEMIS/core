@@ -11,7 +11,7 @@ use Cake\Console\Shell;
 class AutomateReportCardGenerationShell extends Shell
 {
     CONST SLEEP_TIME = 5; // Default 30 seconds
-    CONST EXPIRY_TIME = 5; // 10 for maldives & others it would be 30
+    CONST EXPIRY_TIME = 30; // POCOR-9965: minutes before a running worker is treated as hung; a report card can take several minutes, so 5 killed live workers
     CONST DEFAULT_ITERATION_TO_RUN = 40;  //  125 means 1hr for maldives for others 500 , this will run for 4 hours and each fault it finds, it resets back to 4 hours.
     CONST DEBUG = TRUE;
     CONST ACADEMIC_PERIOD_ID = 18;
@@ -32,7 +32,8 @@ class AutomateReportCardGenerationShell extends Shell
 
         $iterationsToRun = $this->args[0];
 
-        if ($iterationsToRun > 0 && count($this->_totalRunningSystemProcesses()) <= $this->ReportCardStatuses::MAX_PROCESSES) {
+        // POCOR-9966: same limit as the worker itself ('ReportCards.maxWorkersPerServer', default 3)
+        if ($iterationsToRun > 0 && count($this->_totalRunningSystemProcesses()) < \ReportCard\Model\Table\ReportCardProcessesTable::maxWorkers()) {
             $recordToProcess = $this->_getRecordToProcess();
 
             if (!empty($recordToProcess)) {
@@ -80,8 +81,9 @@ class AutomateReportCardGenerationShell extends Shell
             $pId = !empty($processData['process_id']) ? $processData['process_id'] : 0;
             $createdDate = $processData['created'];
 
-            $expiryDate = clone($createdDate);
-            $expiryDate->addMinutes(self::EXPIRY_TIME);
+            // POCOR-9965: 'created' is immutable, so addMinutes() returns a new object. The old clone + addMinutes()
+            // discarded it, so every run treated every running worker as expired and killed it.
+            $expiryDate = $createdDate->addMinutes(self::EXPIRY_TIME);
             $today = Time::now();
 
             if ($expiryDate < $today) {

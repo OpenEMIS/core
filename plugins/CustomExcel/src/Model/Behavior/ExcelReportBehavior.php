@@ -24,6 +24,9 @@ class ExcelReportBehavior extends Behavior
 {
     use PdfReportTrait;
 
+    // POCOR-9965: per-render index used by extractVarSafe(); see extractCandidates()
+    private array $extractIndex = [];
+
     protected $_defaultConfig = [
         'folder' => 'export',
         'subfolder' => 'customexcel',
@@ -34,7 +37,12 @@ class ExcelReportBehavior extends Behavior
         'lockSheets' => false,
         'templateTable' => null,
         'templateTableKey' => null,
-        'variableSource' => 'file'
+        'variableSource' => 'file',
+        // POCOR-9965: report card speed-ups, switched on only by CustomExcel.ReportCardsTable.
+        // Other reports using this behaviour keep the previous behaviour.
+        'preCalculateFormulas' => true, // false: do not calculate every formula when saving the xlsx
+        'indexedMatchLookup' => false,  // true: index rows once for "match" lookups instead of scanning all rows per cell
+        'cacheFormulaValues' => false,  // POCOR-9966: true: reuse slow formula results between students (FormulaValueCache)
     ];
 
     // function name and keyword pairs
@@ -223,19 +231,50 @@ class ExcelReportBehavior extends Behavior
 
         if (!empty($params['student_id'])) {
             //Log::debug('@ExcelReportBehavior::renderExcelTemplate handling PDF for student_id=' . $params['student_id']); //[TEMP-LOG]
-            $pdfFilePath = WWW_ROOT . $this->getConfig('folder') . DS . $this->getConfig('subfolder') . DS . $this->getConfig('filename') . '_' . $params['student_id'] . '.txt';
-            $pdfFileContent = file_get_contents($pdfFilePath);
+            // POCOR-9978: must match the filename savePDF() builds (scoped by report_card_id as
+            // well as student_id -- see the comment there for why).
+            $pdfFilePath = WWW_ROOT . $this->getConfig('folder') . DS . $this->getConfig('subfolder') . DS . $this->getConfig('filename') . '_' . $params['report_card_id'] . '_' . $params['student_id'] . '.txt';
+            // POCOR-9978: savePDF() only writes this file when the converter actually returned
+            // content, so a missing file means conversion failed. file_get_contents() on a missing
+            // path returns false -- that used to be stored as file_content_pdf with status Generated
+            // regardless, so the card looked complete, had no usable PDF, was silently skipped by
+            // Merge/Download, and nothing surfaced the failure. The length/signature check below
+            // also rejects a non-empty but corrupt/truncated result (missing %PDF header, or under
+            // 100 bytes -- the same floor mergeAnddownloadAllPdf() already uses to treat a PDF as
+            // unusable).
+            $pdfFileContent = file_exists($pdfFilePath) ? file_get_contents($pdfFilePath) : false;
             //Log::debug('@ExcelReportBehavior::renderExcelTemplate PDF content size=' . strlen($pdfFileContent) . ' bytes'); //[TEMP-LOG]
 
             $StudentsReportCards = TableRegistry::getTableLocator()->get('Institution.InstitutionStudentsReportCards');
-            // save Pdf file
-            $updateResult = $StudentsReportCards->updateAll([
-                'file_content_pdf' => $pdfFileContent,
-                'status' => 3//POCOR-7530
-            ], $params);
+
+            $isValidPdf = $pdfFileContent !== false
+                && strlen($pdfFileContent) >= 100
+                && strncmp($pdfFileContent, '%PDF', 4) === 0;
+
+            if ($isValidPdf) {
+                // save Pdf file
+                $updateResult = $StudentsReportCards->updateAll([
+                    'file_content_pdf' => $pdfFileContent,
+                    'status' => $StudentsReportCards::GENERATED //POCOR-7530
+                ], $params);
+            } else {
+                Log::error(sprintf(
+                    'POCOR-9978: no valid PDF produced for report_card_id=%s, student_id=%s, institution_id=%s, institution_class_id=%s -- marking card as Error instead of Generated',
+                    $params['report_card_id'] ?? 'N/A',
+                    $params['student_id'] ?? 'N/A',
+                    $params['institution_id'] ?? 'N/A',
+                    $params['institution_class_id'] ?? 'N/A'
+                ));
+                $updateResult = $StudentsReportCards->updateAll([
+                    'file_content_pdf' => null,
+                    'status' => $StudentsReportCards::ERROR
+                ], $params);
+            }
             //Log::debug('@ExcelReportBehavior::renderExcelTemplate updated InstitutionStudentsReportCards with PDF, affected rows=' . $updateResult); //[TEMP-LOG]
 
-            $this->deleteFile($pdfFilePath);
+            if (file_exists($pdfFilePath)) {
+                $this->deleteFile($pdfFilePath);
+            }
             //Log::debug('@ExcelReportBehavior::renderExcelTemplate deleted PDF temp file'); //[TEMP-LOG]
         } else {
             //Log::debug('@ExcelReportBehavior::renderExcelTemplate no student_id, skipping PDF'); //[TEMP-LOG]
@@ -351,6 +390,7 @@ class ExcelReportBehavior extends Behavior
 
     public function generateExcel($objSpreadsheet, ArrayObject $extra)
     {
+        $this->extractIndex = []; // POCOR-9965: the index belongs to this render's data
 //        Log::debug('@ExcelReportBehavior::generateExcel START'); //[TEMP-LOG]
         $worksheetCount = 0;
         foreach ($objSpreadsheet->getWorksheetIterator() as $objWorksheet) {
@@ -856,21 +896,118 @@ class ExcelReportBehavior extends Behavior
         ////Log::debug('ExcelReportBehavior >>> saveFile: ' . $format); //[TEMP-LOG]
 
         // Write XLSX FIRST (before any LibreOffice modifies it)
+        // POCOR-9965: report cards ('preCalculateFormulas' => false) do not calculate every formula in the workbook
+        // while saving. Their templates carry a second, unprinted ranking sheet with thousands of SUMIF(OFFSET())
+        // formulas; calculating all of them took about 12 of the 17 CPU minutes per student, while the PDF needs only
+        // the formulas of the printed sheets (calculated when the PDF is made). The file is marked to recalculate when
+        // opened in Excel or LibreOffice.
         $writer = IOFactory::createWriter($objSpreadsheet, 'Xlsx');
+        $writer->setPreCalculateFormulas((bool)$this->getConfig('preCalculateFormulas'));
         $writer->save($filepath);
 
         // Now that XLSX is safely saved — create copy for PDF
         $pdfSpreadsheet = IOFactory::load($filepath);
 
-        if ($format === 'pdf' || !empty($student_id)) {
-            $this->savePDF($pdfSpreadsheet, $filepath, $student_id, $report_card_id);
+        // POCOR-9966: the PDF printer hands over the printed sheets' results it calculates (see capturePrintedResults)
+        $this->printedResults = null;
+        $this->printedResultsSheetCount = null;
+        $this->printedResultsTarget = $this->getConfig('preCalculateFormulas') ? null : $objSpreadsheet;
+        try {
+            if ($format === 'pdf' || !empty($student_id)) {
+                $this->applyFormulaValueCache($pdfSpreadsheet, $report_card_id);
+                $this->savePDF($pdfSpreadsheet, $filepath, $student_id, $report_card_id);
+            }
+            $printedResults = $this->printedResults;
+            $printedSheetCount = $this->printedResultsSheetCount;
+        } finally {
+            // never left set for a later call (e.g. if the PDF throws)
+            $this->printedResultsTarget = null;
+            $this->printedResults = null;
+            $this->printedResultsSheetCount = null;
         }
-        $writer = IOFactory::createWriter($objSpreadsheet, 'Xlsx');
-        $writer->save($filepath);
+        if ($this->getConfig('preCalculateFormulas')) {
+            $writer = IOFactory::createWriter($objSpreadsheet, 'Xlsx');
+            $writer->save($filepath);
+        } else {
+            $this->saveDownloadXlsx($objSpreadsheet, $filepath, $printedResults, $printedSheetCount);
+        }
         // Cleanup
         $objSpreadsheet->disconnectWorksheets();
         $pdfSpreadsheet->disconnectWorksheets();
         gc_collect_cycles();
+    }
+
+    /**
+     * POCOR-9966: in the copy used for the PDF, formulas whose inputs are the same as for an earlier student of this
+     * report card get that student's results as values instead of being calculated again (see FormulaValueCache).
+     * The downloaded xlsx is not affected. Any failure only means the PDF is calculated in full, as before.
+     */
+    private function applyFormulaValueCache($pdfSpreadsheet, $report_card_id): void
+    {
+        if (!$this->getConfig('cacheFormulaValues') || empty($report_card_id)) {
+            return;
+        }
+        try {
+            $printed = $this->printedSheetCount($pdfSpreadsheet, $report_card_id);
+            $start = microtime(true);
+            $stats = (new FormulaValueCache($pdfSpreadsheet))->apply($printed, 'report_card_' . (int)$report_card_id);
+            Log::write('debug', sprintf('POCOR-9966 formula cache, report card %d: %d group(s) reused (%d cells), %d stored, %.1fs',
+                $report_card_id, $stats['hits'], $stats['cells'], $stats['stored'], microtime(true) - $start));
+        } catch (\Throwable $e) {
+            Log::write('error', 'POCOR-9966 formula cache skipped: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * POCOR-9966: the number of sheets savePDF() prints: report_cards.pdf_page_number, or all when it is -1 or unset.
+     */
+    private function printedSheetCount($spreadsheet, $report_card_id): int
+    {
+        $printed = $spreadsheet->getSheetCount();
+        if (empty($report_card_id)) {
+            return $printed;
+        }
+        $reportCard = TableRegistry::getTableLocator()->get('ReportCard.ReportCards')->find()
+            ->select(['pdf_page_number'])
+            ->where(['id' => $report_card_id])
+            ->disableHydration()
+            ->first();
+        if (!empty($reportCard) && (int)$reportCard['pdf_page_number'] > 0) {
+            $printed = min((int)$reportCard['pdf_page_number'], $printed);
+        }
+        return $printed;
+    }
+
+    /**
+     * POCOR-9966: save the xlsx users download when 'preCalculateFormulas' is off (report cards).
+     *
+     * Excel opens downloaded files in Protected View, which shows only the results stored in the file and does not
+     * calculate. The file used to be saved with no stored results, so Total, Grade, etc. were blank until "Enable
+     * Editing" was clicked. Now the printed sheets store the results the PDF printer calculated ($printedResults,
+     * see PdfReportTrait::capturePrintedResults()), so the file shows what the PDF shows and nothing is calculated
+     * again. Other sheets, such as the large ranking sheet, are calculated when the file is opened for editing.
+     * Without results (no PDF made, or the hand-over failed) the file is saved as before, without stored results:
+     * calculating here would cost what the speed-up saved.
+     */
+    private function saveDownloadXlsx($objSpreadsheet, $filepath, ?array $printedResults, ?int $printedSheetCount): void
+    {
+        if (!empty($printedResults) && !empty($printedSheetCount)) {
+            try {
+                // exactly the sheets the PDF printer calculated
+                $writer = new PrintedSheetsXlsxWriter($objSpreadsheet, $printedSheetCount);
+                $writer->usePrintedResults($printedResults);
+                $writer->save($filepath);
+                return;
+            } catch (\Throwable $e) {
+                Log::write('error', 'POCOR-9966 report card xlsx saved without calculated values: ' . $e->getMessage());
+                unset($e);
+            }
+        }
+        $writer = IOFactory::createWriter($objSpreadsheet, 'Xlsx');
+        $writer->setPreCalculateFormulas(false);
+        // no stored result at all (rather than 0), so Excel and LibreOffice calculate each formula on opening
+        $writer->setOffice2003Compatibility(true);
+        $writer->save($filepath);
     }
 
     public function deleteFile($filepath)
@@ -1660,7 +1797,9 @@ class ExcelReportBehavior extends Behavior
 
     private function extractVarSafe(array $vars, string $path): array|\ArrayAccess
     {
-        $result = Hash::extract($vars, $path);
+        $candidates = $this->getConfig('indexedMatchLookup') ? $this->extractCandidates($vars, $path) : null;
+        // POCOR-9965: run Hash::extract on the candidate rows only, so the result is the same as on all rows
+        $result = $candidates === null ? Hash::extract($vars, $path) : Hash::extract($candidates, $path);
 
         if (!empty($result)) {
             return $result;
@@ -1672,6 +1811,60 @@ class ExcelReportBehavior extends Behavior
 
         // Return placeholder-style array for consistency with normal extract
         return [  ];
+    }
+
+    /**
+     * POCOR-9965: a "match" placeholder looks up one row per cell with a path such as
+     * "ClassAndLevelRanking.{n}[id=123].total_mark". Hash::extract() tests every row for every cell, so filling
+     * a sheet of N rows cost N x N (minutes per student for a level-wide ranking sheet). This returns
+     * [prefix => only the rows whose first filter value can equal the requested one], indexed once per render,
+     * so the caller's Hash::extract() gives the same result as on all rows. Returns null when the path is not
+     * of that simple form; the caller then searches all rows as before.
+     */
+    private function extractCandidates(array $vars, string $path): ?array
+    {
+        if (!preg_match('/^(\w+)\.\{n\}\[(\w+)=([^\]\/\s][^\]]*)\]/', $path, $m)) {
+            return null;
+        }
+        [, $prefix, $attr, $value] = $m;
+        if (!isset($vars[$prefix]) || !is_array($vars[$prefix])) {
+            return null;
+        }
+        $indexKey = $prefix . '|' . $attr . '|' . count($vars[$prefix]);
+        if (!isset($this->extractIndex[$indexKey])) {
+            $index = ['always' => []];
+            foreach ($vars[$prefix] as $key => $row) {
+                if (!is_numeric($key) || !(is_array($row) || $row instanceof \ArrayAccess)) {
+                    continue; // {n} only takes numeric keys, and conditions only match arrays
+                }
+                $present = is_array($row) ? array_key_exists($attr, $row) : $row->offsetExists($attr);
+                if (!$present) {
+                    continue; // a missing attribute never matches
+                }
+                $prop = $row[$attr];
+                if ($prop === null || is_string($prop) || is_int($prop) || is_float($prop)) {
+                    $index[$this->looseKey((string)$prop)][$key] = $row;
+                } else {
+                    $index['always'][$key] = $row; // booleans and other types: not indexed
+                }
+            }
+            $this->extractIndex[$indexKey] = $index;
+        }
+        $index = $this->extractIndex[$indexKey];
+        if (!empty($index['always'])) {
+            return null; // rare value types: search all rows as before
+        }
+
+        return [$prefix => $index[$this->looseKey($value)] ?? []];
+    }
+
+    /**
+     * Values that PHP's loose == can treat as equal get the same key: numeric strings compare as numbers,
+     * other strings as strings.
+     */
+    private function looseKey(string $value): string
+    {
+        return is_numeric($value) ? 'n' . (string)(float)$value : 's' . $value;
     }
 
     private function combineVarSafe(array $vars, string $keyPath, string $valuePath): array

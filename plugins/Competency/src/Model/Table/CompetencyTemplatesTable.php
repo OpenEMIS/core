@@ -103,8 +103,16 @@ class CompetencyTemplatesTable extends ControllerActionTable
         // End POCOR-5188
     }
 
-    public function viewAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
+    // POCOR-9970: ViewBehavior/EditBehavior pass `false` here when the record is not found
+    // (stale/incomplete key). A strict `Entity` type hint raised a TypeError that was shown
+    // as a 404; returning early lets the behavior redirect back to the index instead.
+    // The same event is also handled by ImportLinkBehavior::viewAfterActionImportv4 and
+    // OpenEmisBehavior::editAfterAction - both must accept `false` too.
+    public function viewAfterAction(EventInterface $event, Entity|bool|null $entity, ArrayObject $extra)
     {
+        if (!$entity instanceof Entity) {
+            return;
+        }
 
         $this->controller->getCompetencyTemplateTabs();
         $header = $entity->name . ' - ' . __('Overview');
@@ -112,8 +120,11 @@ class CompetencyTemplatesTable extends ControllerActionTable
         $this->controller->Navigation->substituteCrumb(Inflector::humanize(Inflector::underscore($this->getAlias())), $header);
     }
 
-    public function editAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
+    public function editAfterAction(EventInterface $event, Entity|bool|null $entity, ArrayObject $extra)
     {
+        if (!$entity instanceof Entity) { // POCOR-9970
+            return;
+        }
 
         $this->controller->getCompetencyTemplateTabs();
         $header = $entity->name . ' - ' . __('Overview');
@@ -126,8 +137,11 @@ class CompetencyTemplatesTable extends ControllerActionTable
         $query->where([$this->aliasField('academic_period_id') => $extra['selectedPeriod']]);
     }
 
-    public function addEditAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
+    public function addEditAfterAction(EventInterface $event, Entity|bool|null $entity, ArrayObject $extra)
     {
+        if (!$entity instanceof Entity) { // POCOR-9970
+            return;
+        }
         $this->field('academic_period_id', [
             'type' => 'hidden',
             'select' => false,
@@ -269,7 +283,9 @@ class CompetencyTemplatesTable extends ControllerActionTable
             $pass = $this->paramsEncode(['id' => $entity->id,'competency_template_id' => $entity->id, 'academic_period_id' => $entity->academic_period_id]);
             $url = $this->url('view');
             $url[] = $pass;
-            $extra['redirect'] = $this->setQueryString($url, ['competency_template_id' => $entity->id, 'academic_period_id' => $entity->academic_period_id]);
+            // POCOR-9970: include `id` so the Overview tab (built from this query string)
+            // carries the full composite key (id, academic_period_id) and does not 404.
+            $extra['redirect'] = $this->setQueryString($url, ['id' => $entity->id, 'competency_template_id' => $entity->id, 'academic_period_id' => $entity->academic_period_id]);
             //Start:POCOR-7066
             if ($entity->alreayexit == 1) {
                 $this->Alert->error('Templates.alreadyexist', ['reset' => true]);
@@ -315,13 +331,27 @@ class CompetencyTemplatesTable extends ControllerActionTable
         //POCOR-8074-5 start
         $buttons = parent::onUpdateActionButtons($event, $entity, $buttons);
 
-        foreach ($buttons as $key => $button){
-            $buttonUrl = $button['url'];
-            $queryString = $buttonUrl[1];
-            $decodedQueryString = $this->paramsDecode($queryString);
-            $decodedQueryString['competency_template_id'] = $entity->id;
-            $button['url'][1] = $this->paramsEncode($decodedQueryString);
-            $buttons[$key] = $button;
+        // POCOR-9970: the old code decoded `$button['url'][1]` and only overwrote
+        // competency_template_id. When the index URL carried an extra pass segment, url[1]
+        // was that stale segment (not this row's key), so rows opened another template's
+        // record, or a missing one -> 404. View/Edit read the FIRST pass segment after the
+        // action, so rebuild the pass part as [action, this row's key] and drop stale ones.
+        $rowKey = $this->getEncodedKeys($entity);
+        $templateKey = $this->paramsEncode([
+            'id' => $entity->getOriginal('id'),
+            'academic_period_id' => $entity->getOriginal('academic_period_id'),
+            'competency_template_id' => $entity->getOriginal('id'),
+        ]);
+
+        foreach ($buttons as $key => $button) {
+            if (empty($button['url']) || !is_array($button['url'])
+                || !isset($button['url'][0]) || !in_array($rowKey, $button['url'], true)) {
+                continue; // e.g. cascade-delete buttons carry the key in attr, not the url
+            }
+            $url = array_filter($button['url'], 'is_string', ARRAY_FILTER_USE_KEY);
+            $url[0] = $button['url'][0]; // action: view / edit / remove
+            $url[1] = $templateKey;
+            $buttons[$key]['url'] = $url;
         }
         return $buttons;
         //POCOR-8074-5 end

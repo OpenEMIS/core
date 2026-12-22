@@ -90,6 +90,10 @@ class PreferencesTable extends ControllerActionTable
     public function editAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         // remove the list toolbarButton
+        //POCOR-9962: legacy ControllerAction edit sends no toolbarButtons - guard like viewAfterAction
+        if (!isset($extra['toolbarButtons'])) {
+            return;
+        }
         $toolbarButtonsArray = $extra['toolbarButtons']->getArrayCopy();
 
         if (isset($toolbarButtonsArray['list'])) {

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- POCOR-9966: CustomExcel unit tests; no database needed.
+     Run from this folder: php ../../vendor/phpunit/phpunit/phpunit -c phpunit.xml.dist -->
+<phpunit colors="true" bootstrap="tests/bootstrap.php">
+    <php>
+        <ini name="memory_limit" value="-1"/>
+    </php>
+    <testsuites>
+        <testsuite name="CustomExcel">
+            <directory>tests/TestCase</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>

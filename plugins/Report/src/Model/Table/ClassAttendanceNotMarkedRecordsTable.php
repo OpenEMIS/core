@@ -53,11 +53,6 @@ class ClassAttendanceNotMarkedRecordsTable extends AppTable
         $AcademicPeriodTable = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
         $this->workingDays = $AcademicPeriodTable->getWorkingDaysOfWeek();
     }
-    public function beforeAction(EventInterface $event)
-    {
-        $this->field('institution_unit_id', ['visible' => false]);//POCOR-6863
-        $this->field('institution_course_id', ['visible' => false]);//POCOR-6863
-    }
 
     public function onExcelBeforeStart(EventInterface $event, ArrayObject $settings, ArrayObject $sheets)
     {

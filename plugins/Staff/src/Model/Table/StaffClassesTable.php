@@ -68,10 +68,13 @@ class StaffClassesTable extends ControllerActionTable
         ]);
         $this->addBehavior('Staff.StaffTab');
     }
-    public function beforeAction(EventInterface $event)
+
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
-        $this->field('institution_unit_id', ['visible' => false]);//POCOR-6863
-        $this->field('institution_course_id', ['visible' => false]);//POCOR-6863
+        // POCOR-9861: column kept (historical data retained), but must stay explicitly
+        // hidden -- ControllerActionBehavior auto-shows any undeclared DB column.
+        $this->field('institution_unit_id', ['visible' => false]);
+        $this->field('institution_course_id', ['visible' => false]);
     }
 
     // Academic Period	Institution	Grade	Class	Male Students	Female Students

@@ -23,6 +23,36 @@ trait PdfReportTrait
     const PRINTER_MPDF = 1;
     const PRINTER_LIBREOFFICE = 2;
     const PRINTER_EXTERNAL = 3; // POCOR-9336 end
+
+    // POCOR-9966: when set (by ExcelReportBehavior::saveFile), the printers hand the printed sheets' results to
+    // $printedResults once they have calculated them; see capturePrintedResults()
+    private ?Spreadsheet $printedResultsTarget = null;
+    private ?array $printedResults = null;
+    private ?int $printedResultsSheetCount = null; // how many leading sheets the printer calculated
+
+    /**
+     * POCOR-9966: keep the results of the printed sheets just calculated for the PDF, for the downloaded xlsx
+     * (ExcelReportBehavior::saveDownloadXlsx). Called right after each printer calculated $calculated, so the values
+     * come from its calculation cache and nothing is calculated again; the xlsx then shows exactly what the PDF shows.
+     * $calculated is the workbook the printer calculated: the PDF copy itself, or (LibreOffice / external printer
+     * with fewer printed sheets) a new workbook holding only the printed sheets.
+     */
+    private function capturePrintedResults(Spreadsheet $calculated, ?int $printedSheets): void
+    {
+        if ($this->printedResultsTarget === null) {
+            return;
+        }
+        try {
+            $count = min($printedSheets ?? $calculated->getSheetCount(), $calculated->getSheetCount());
+            $this->printedResults = PrintedSheetsXlsxWriter::printedResults($this->printedResultsTarget, $calculated, $count);
+            $this->printedResultsSheetCount = $count;
+        } catch (\Throwable $e) {
+            Log::write('error', 'POCOR-9966 printed sheet results not kept: ' . $e->getMessage());
+            unset($e);
+            $this->printedResults = null;
+            $this->printedResultsSheetCount = null;
+        }
+    }
     private $currentWorksheet = null;
     private $currentWorksheetIndex = 0;
 
@@ -664,11 +694,27 @@ trait PdfReportTrait
             $sheetCount = $objSpreadsheet->getSheetCount();
         }
         //POCOR-6916 end
+
+        // POCOR-9978: scoped by report_card_id as well as student_id -- a student can have more
+        // than one report card queued at once (e.g. Christmas and Easter term both waiting), and
+        // GenerateAllReportCardsShell's queue claim doesn't segregate by report_card_id, so two
+        // workers can legitimately be generating different report cards for the same student at
+        // the same time. Without report_card_id in the name, those two runs would share this one
+        // path and could overwrite or read back each other's PDF mid-generation. This also closes
+        // the stale-file case: a leftover .txt from an earlier completed run (same report card or
+        // a previous failed attempt) must not survive to be mistaken for this run's output.
+        $filename = $this->getConfig('filename') . '_' . $report_card_id . '_' . (!empty($student_id) ? $student_id : date('Ymd\THis')) . '.txt';
+        $outputPath = WWW_ROOT . $this->getConfig('folder') . DS . $this->getConfig('subfolder') . DS . $filename;
+        if (file_exists($outputPath)) {
+            @unlink($outputPath);
+        }
+
         $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $printer = $ConfigItems->value('pdf_service');
         switch ($printer) {
             case self::PRINTER_MPDF:
                 $pdfContent = $this->printPdfViaMpdf($objSpreadsheet, $filepath, $sheetCount, $student_id);
+                $this->capturePrintedResults($objSpreadsheet, $sheetCount); // POCOR-9966
                 break;
             case self::PRINTER_LIBREOFFICE:
                 $pdfContent = $this->printPdfViaLibreOffice($objSpreadsheet, $filepath, $sheetCount);
@@ -679,17 +725,22 @@ trait PdfReportTrait
         }
 
         if (!empty($pdfContent)) {
-            $filename = $this->getConfig('filename') . '_' . (!empty($student_id) ? $student_id : date('Ymd\THis')) . '.txt';
-            $outputPath = WWW_ROOT . $this->getConfig('folder') . DS . $this->getConfig('subfolder') . DS . $filename;
             file_put_contents($outputPath, $pdfContent);
             $outputPath = $filepath;
             file_put_contents($outputPath, $pdfContent);
 //            Log::write('debug', "Saved PDF to: $outputPath");
         } else {
-            Log::error("PDF content  is empty");
+            // POCOR-9978: this used to be the only trace of a failed conversion, with no way for
+            // the caller (ExcelReportBehavior::renderExcelTemplate) to tell success from failure --
+            // report_card_id + student_id identify the exact affected card, $printer identifies
+            // which converter backend returned nothing.
+            Log::error(sprintf(
+                'POCOR-9978: PDF conversion returned no content (report_card_id=%s, student_id=%s, printer=%s)',
+                $report_card_id,
+                $student_id,
+                $printer
+            ));
         }
-
-
     }
 
     /**
@@ -1132,6 +1183,7 @@ trait PdfReportTrait
             }
 
             $objWriter->save($sheetPath);
+            $this->capturePrintedResults($objWriter->getSpreadsheet(), $sheetCount); // POCOR-9966
 
             $client = new \GuzzleHttp\Client();
             $multipart = [
@@ -1277,6 +1329,8 @@ trait PdfReportTrait
             $writer = IOFactory::createWriter($ss, 'Xlsx');
 // $writer->setPreCalculateFormulas(false); // enable if formula calc causes issues
             $writer->save($xlsxPath);
+            // POCOR-9966: before the disconnect below, which empties $ss
+            $this->capturePrintedResults($ss, $sheetCount === null ? null : max(1, $sheetCount));
 
 // (Optional) free memory if you’re going to build a PDF next
             $ss->disconnectWorksheets();

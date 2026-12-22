@@ -397,6 +397,9 @@ function DirectoryAddController($scope, $q, $window, $http, $filter, $timeout, U
 
     userCtrl.goToInternalSearch = function () {
         directorySvc.goToInternalSearch(scope);
+        //POCOR-9958: validateUserDetails has just checked the identity and set isIdentityUserExist,
+        //so reuse that instead of a second request
+        directorySvc.showIdentityExistsWarning(scope, {knownExists: scope.isIdentityUserExist === true});
     };
 
     userCtrl.goToExternalSearch = function () {
@@ -851,6 +854,7 @@ function DirectoryAddController($scope, $q, $window, $http, $filter, $timeout, U
         userCtrl.selectedUser = id;
         userCtrl.isInternalSearchSelected = true;
         userCtrl.getUserData();
+        directorySvc.clearIdentityExistsWarning(userCtrl); //POCOR-9958
 
         if (userCtrl.isIdentityUserExist) {
             userCtrl.messageClass = '';

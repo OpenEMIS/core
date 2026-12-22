@@ -1,3 +1,16 @@
+### 5.30.0 - 2026-12-22
+- Implemented: Develop changes to student attendance page filters 2 - All Classes
+- Bug Fixed: Request for Access to Historical Student Subject Enrolment Data – 2025–2026 Academic Year
+- Bug Fixed: Institutions > Performances > Student Report Cards: Generation takes 17–20 minutes per student, so the queue keeps growing (GY)
+- Bug Fixed:  Performance>Competencies: Incorrect Modified date  when user copy Competencies from data management and 404 seen on the page at Performance>Competencie
+- Bug Fixed: Institutions > Classes : Remove hardcoded Unit and Courses fields
+- Bug Fixed: Core > All pages: translations are fetched one phrase per server request (about 10% of all traffic)
+- Bug Fixed: Core > Institution > Students / Staff list: profile photos never load (almost every photo request returns empty)
+- Bug Fixed: Core>Administration>Calendar>Add for Secondary School  Institution (Primary School)>General>Calendar : School closure calendar configured for Primary Schools should not be seen on Secondary school list or vise versa. 
+- Bug Fixed: Report Cards: card is marked "Generated" when its PDF conversion fails, leaving no PDF (blank file size, excluded from Merge and Download)
+- Bug Fixed: Write migration script to update report_queries table for summary to fix issues
+- Bug Fixed: Directory/Institutions > Students/Staff > Add: Add a message when there is a record found in Internal Search and External Search
+
 ### 5.29.6 - 2026-12-18
 - Bug Fixed: GPA : Multiple GPA record created at the same time for the same student
 - Bug Fixed: GPA calculation is incorrect. 

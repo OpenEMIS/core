@@ -86,8 +86,10 @@ class StudentCompetenciesTable extends ControllerActionTable
         $this->field('modified', ['type' => 'hidden']);
         $this->field('created_user_id', ['type' => 'hidden']);
         $this->field('created', ['type' => 'hidden']);
-        $this->field('institution_unit_id', ['visible' => false]);//POCOR-6863
-        $this->field('institution_course_id', ['visible' => false]);//POCOR-6863
+        // POCOR-9861: column kept (historical data retained), but must stay explicitly
+        // hidden -- ControllerActionBehavior auto-shows any undeclared DB column.
+        $this->field('institution_unit_id', ['visible' => false]);
+        $this->field('institution_course_id', ['visible' => false]);
     }
 
     public function indexBeforeAction(EventInterface $event, ArrayObject $extra)

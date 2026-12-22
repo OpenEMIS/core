@@ -205,6 +205,7 @@ INNER JOIN
             ON calendar_events.id = calendar_event_dates.calendar_event_id
             WHERE calendar_events.academic_period_id = $academicPeriodId
             AND calendar_events.institution_id = -1
+            AND " . \App\Model\Table\CalendarsTable::systemEventShiftCondition('calendar_events', $institutionId) . "
             GROUP BY calendar_event_dates.date
         ) public_hol_info
         ON public_hol_info.public_hol = DATE((academic_periods.start_date - INTERVAL DAYOFMONTH(academic_periods.start_date)-1 DAY) +INTERVAL m MONTH + INTERVAL days.day DAY)

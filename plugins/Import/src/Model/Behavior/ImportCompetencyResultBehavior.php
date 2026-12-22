@@ -290,7 +290,7 @@ class ImportCompetencyResultBehavior extends ImportResultBehavior
                         if (!empty($errors)) {
                             foreach ($errors as $field => $arr) {
                                 if (in_array($field, $columns)) {
-                                    $fieldName = $this->getExcelLabel($activeModel->registryAlias(), $field);
+                                    $fieldName = $this->getExcelLabel($activeModel->getRegistryAlias(), $field);
                                     $rowCodeError .= '<li>' . $fieldName . ' => ' . $arr[key($arr)] . '</li>';
                                     $rowCodeErrorForExcel[] = $fieldName . ' => ' . $arr[key($arr)];
                                 } else {
@@ -298,13 +298,13 @@ class ImportCompetencyResultBehavior extends ImportResultBehavior
                                         $rowCodeError .= '<li>' . $arr[key($arr)] . '</li>';
                                         $rowCodeErrorForExcel[] = $arr[key($arr)];
                                     }
-                                    $model->log('@ImportBehavior line ' . __LINE__ . ': ' . $activeModel->registryAlias() .' -> ' . $field . ' => ' . $arr[key($arr)], 'info');
+                                    $model->log('@ImportBehavior line ' . __LINE__ . ': ' . $activeModel->getRegistryAlias() .' -> ' . $field . ' => ' . $arr[key($arr)], 'info');
                                 }
                             }
                         }
                         if (!empty($rowInvalidCodeCols)) {
                             foreach ($rowInvalidCodeCols as $field => $errMessage) {
-                                $fieldName = $this->getExcelLabel($activeModel->registryAlias(), $field);
+                                $fieldName = $this->getExcelLabel($activeModel->getRegistryAlias(), $field);
                                 if (!isset($errors[$field])) {
                                     $rowCodeError .= '<li>' . $fieldName . ' => ' . $errMessage . '</li>';
                                     $rowCodeErrorForExcel[] = $fieldName . ' => ' . $errMessage;

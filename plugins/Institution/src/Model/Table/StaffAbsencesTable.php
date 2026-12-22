@@ -730,9 +730,8 @@ class StaffAbsencesTable extends ControllerActionTable
                                     ]
                                 ])
                                 ->where([
-                                    $CalendarEvents->aliasField('institution_id') => $institutionId])
-                                ->orWhere([
-                                    $CalendarEvents->aliasField('institution_id') => -1
+                                    // POCOR-9967: "All Institutions" holidays only for an institution running the event's shift
+                                    \App\Model\Table\CalendarsTable::institutionEventsCondition($CalendarEvents->getAlias(), $institutionId)
                                 ])
                                 ->andWhere([
                                     $CalendarTypes->aliasField('code') => 'PUBLICHOLIDAY'
