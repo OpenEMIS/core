@@ -56,10 +56,10 @@ class InstitutionSubjectsTable extends AppTable  {
         $Users = $this->getDynamicTableInstance('security_users');
         $InstitutionSubjectStudents = $this->getDynamicTableInstance('institution_subject_students');
 
-        $total_condition = [
-            $InstitutionSubjectStudents->aliasField('student_status_id = 1'),
-            $InstitutionSubjectStudents->aliasField('academic_period_id = ') . $academicPeriodId,
-        ];
+        $total_condition = array_merge(
+            $this->getCountedStudentConditions($InstitutionSubjectStudents, $academicPeriodId), //POCOR-9975
+            [$InstitutionSubjectStudents->aliasField('academic_period_id = ') . (int)$academicPeriodId]
+        );
         $filterInstitutionIds = $this->parseFilterInstitutionIds($institutionId);
         if (!empty($filterInstitutionIds)) {
             $idsList = implode(',', array_map('intval', $filterInstitutionIds));
@@ -187,6 +187,45 @@ class InstitutionSubjectsTable extends AppTable  {
             ]);
     }
 
+
+    /**
+     * POCOR-9975: which subject students the report counts - same rule as the
+     * Subjects page (InstitutionSubjectStudentsTable::getEnrolledCountBySubject()) and
+     * Classes (POCOR-9908 / POCOR-9973). The report previously counted only
+     * student_status_id = 1 (Enrolled) and dropped subjects with 0 students, so past
+     * academic years - where students are Promoted / Graduated / Repeated - came out blank.
+     *  - Current academic period: subject row CURRENT + account Active or Locked
+     *    + a CURRENT institution_students record for the same institution / period / grade.
+     *  - Past academic periods: subject row CURRENT, PROMOTED, GRADUATED or REPEATED.
+     */
+    private function getCountedStudentConditions(Table $SubjectStudents, $academicPeriodId): array
+    {
+        $statuses = TableRegistry::getTableLocator()->get('Student.StudentStatuses')->findCodeList();
+        $isCurrentPeriod = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods')
+            ->exists(['id' => (int)$academicPeriodId, 'current' => 1]);
+        $f = function ($field) use ($SubjectStudents) {
+            return $SubjectStudents->aliasField($field);
+        };
+
+        if (!$isCurrentPeriod) {
+            $ids = array_map('intval', array_filter([
+                $statuses['CURRENT'] ?? null, $statuses['PROMOTED'] ?? null,
+                $statuses['GRADUATED'] ?? null, $statuses['REPEATED'] ?? null,
+            ]));
+            return [$f('student_status_id') . ' IN (' . implode(',', $ids) . ')'];
+        }
+
+        $current = (int)$statuses['CURRENT'];
+        return [
+            $f('student_status_id') . ' = ' . $current,
+            'EXISTS (SELECT 1 FROM security_users su WHERE su.id = ' . $f('student_id') . ' AND su.status IN (1, 2))',
+            'EXISTS (SELECT 1 FROM institution_students ist WHERE ist.student_id = ' . $f('student_id')
+                . ' AND ist.institution_id = ' . $f('institution_id')
+                . ' AND ist.academic_period_id = ' . $f('academic_period_id')
+                . ' AND ist.education_grade_id = ' . $f('education_grade_id')
+                . ' AND ist.student_status_id = ' . $current . ')',
+        ];
+    }
 
     //POCOR-8157 refactored
     public function onExcelBeforeQueryOld(EventInterface $event, ArrayObject $settings, Query $query)
