@@ -694,6 +694,21 @@ trait PdfReportTrait
             $sheetCount = $objSpreadsheet->getSheetCount();
         }
         //POCOR-6916 end
+
+        // POCOR-9978: scoped by report_card_id as well as student_id -- a student can have more
+        // than one report card queued at once (e.g. Christmas and Easter term both waiting), and
+        // GenerateAllReportCardsShell's queue claim doesn't segregate by report_card_id, so two
+        // workers can legitimately be generating different report cards for the same student at
+        // the same time. Without report_card_id in the name, those two runs would share this one
+        // path and could overwrite or read back each other's PDF mid-generation. This also closes
+        // the stale-file case: a leftover .txt from an earlier completed run (same report card or
+        // a previous failed attempt) must not survive to be mistaken for this run's output.
+        $filename = $this->getConfig('filename') . '_' . $report_card_id . '_' . (!empty($student_id) ? $student_id : date('Ymd\THis')) . '.txt';
+        $outputPath = WWW_ROOT . $this->getConfig('folder') . DS . $this->getConfig('subfolder') . DS . $filename;
+        if (file_exists($outputPath)) {
+            @unlink($outputPath);
+        }
+
         $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $printer = $ConfigItems->value('pdf_service');
         switch ($printer) {
@@ -710,17 +725,22 @@ trait PdfReportTrait
         }
 
         if (!empty($pdfContent)) {
-            $filename = $this->getConfig('filename') . '_' . (!empty($student_id) ? $student_id : date('Ymd\THis')) . '.txt';
-            $outputPath = WWW_ROOT . $this->getConfig('folder') . DS . $this->getConfig('subfolder') . DS . $filename;
             file_put_contents($outputPath, $pdfContent);
             $outputPath = $filepath;
             file_put_contents($outputPath, $pdfContent);
 //            Log::write('debug', "Saved PDF to: $outputPath");
         } else {
-            Log::error("PDF content  is empty");
+            // POCOR-9978: this used to be the only trace of a failed conversion, with no way for
+            // the caller (ExcelReportBehavior::renderExcelTemplate) to tell success from failure --
+            // report_card_id + student_id identify the exact affected card, $printer identifies
+            // which converter backend returned nothing.
+            Log::error(sprintf(
+                'POCOR-9978: PDF conversion returned no content (report_card_id=%s, student_id=%s, printer=%s)',
+                $report_card_id,
+                $student_id,
+                $printer
+            ));
         }
-
-
     }
 
     /**
