@@ -953,6 +953,10 @@ class InstitutionsController extends AppController
         if (empty($institution_id) && $this->request->getQuery('institution_id') != null) {
             $institution_id =  $this->request->getQuery('institution_id');
         }
+        //POCOR-9962: Institutions view/edit links can encode institution_id as null; there the id is the institution
+        if (empty($institution_id) && $this->request->getParam('action') == 'Institutions') {
+            $institution_id = $this->getQueryString('id');
+        }
         if (!$institution_id) {
             $session = $this->request->getSession();
             $institution_id = $session->read('Institution.Institutions.id');
@@ -5821,8 +5825,8 @@ class InstitutionsController extends AppController
             ->where(['id' => $academicPeriodId])
             ->first();
 
-        $startDate = date('Y-m-d', strtotime($academicPeriodResult->start_date));
-        $endDate = date('Y-m-d', strtotime($academicPeriodResult->end_date));
+        $startDate = self::formatDbDate($academicPeriodResult->start_date); //POCOR-9962: locale-safe
+        $endDate = self::formatDbDate($academicPeriodResult->end_date);
 
         $institutionGrades = self::getDynamicTableInstance('Institution.InstitutionGrades');
         $educationGrades   = self::getDynamicTableInstance('Education.EducationGrades'); //POCOR-9385: for aliasField
@@ -6608,6 +6612,23 @@ class InstitutionsController extends AppController
         return isset($requestData[$key]) ? $requestData[$key] : $default;
     }
 
+    /**
+     * POCOR-9962: format a DB date as Y-m-d (or another format) regardless of UI language.
+     * strtotime((string)$dateObject) breaks in non-English locales (e.g. French), because the
+     * object stringifies in the locale's format, which strtotime cannot parse -> 1970-01-01.
+     */
+    private static function formatDbDate($value, string $format = 'Y-m-d'): ?string
+    {
+        if ($value instanceof \DateTimeInterface) {
+            return $value->format($format);
+        }
+        if (empty($value)) {
+            return null;
+        }
+        $time = strtotime((string)$value);
+        return $time === false ? null : date($format, $time);
+    }
+
     public
     function getStartDateFromAcademicPeriod()
     {
@@ -6621,10 +6642,11 @@ class InstitutionsController extends AppController
             ->toArray();
         foreach ($academic_periods_result as $result) {
             $result_array[] = array("id" => $result['id'], "name" => $result['name'],
-                "start_date" => date('Y-m-d', strtotime($result['start_date'])),
-                "start_year" => $result['start_year'] ?? date('Y', strtotime($result['start_date'])),
-                "end_date" => date('Y-m-d', strtotime($result['end_date'])),
-                "end_year" => $result['end_date'] ? ($result['end_year'] ?? date('Y', strtotime($result['end_date']))) : null);
+                //POCOR-9962: locale-safe date formatting (French UI gave 1970-01-01)
+                "start_date" => self::formatDbDate($result['start_date']),
+                "start_year" => $result['start_year'] ?? self::formatDbDate($result['start_date'], 'Y'),
+                "end_date" => self::formatDbDate($result['end_date']),
+                "end_year" => $result['end_date'] ? ($result['end_year'] ?? self::formatDbDate($result['end_date'], 'Y')) : null);
         }
         echo json_encode($result_array);
         die;
@@ -7986,7 +8008,7 @@ class InstitutionsController extends AppController
             if (!empty($academicPeriodId)) {
                 $AcademicPeriods = self::getDynamicTableInstance('AcademicPeriod.AcademicPeriods');
                 $period = $AcademicPeriods->find()->select(['end_date'])->where(['id' => $academicPeriodId])->first();
-                $endDate = !empty($period) ? date('Y-m-d', strtotime($period->end_date)) : null;
+                $endDate = !empty($period) ? self::formatDbDate($period->end_date) : null; //POCOR-9962: locale-safe
             }
         }
         //POCOR-8434 starts

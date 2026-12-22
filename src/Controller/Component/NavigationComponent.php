@@ -1306,6 +1306,11 @@ class NavigationComponent extends Component
         if (empty($institutionID) && $this->getController()->getRequest()->getParam('action') == 'ViewReport') {
             $institutionID = $this->getController()->getRequest()->getQuery('institution_id');
         } //POCOR-8485
+        //POCOR-9962: some Institution view/edit links encode institution_id as null; on the
+        // Institutions page itself the encoded id IS the institution id, so the menu links keep it.
+        if (empty($institutionID) && $this->getController()->getRequest()->getParam('action') == 'Institutions') {
+            $institutionID = $this->controller->getQueryString('id');
+        }
         $encodedInstitutionID = $this->controller->paramsEncode([
             'id' => $institutionID,
             'institution_id' => $institutionID,
